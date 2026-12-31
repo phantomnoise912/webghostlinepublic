@@ -52,6 +52,28 @@ module.exports = async (req, res) => {
     const perms = isOwner(me) ? PERMS : row && row.value[uid];
     if (!perms) return res.status(403).json({ error: 'Нет прав администратора' });
     if ((b.products && !perms.includes('prod')) || (b.settings && !perms.includes('set'))) return res.status(403).json({ error: 'Недостаточно прав' });
+    // Фото складываются в Supabase Storage, а в каталоге хранится только ссылка
+    if (b.image) {
+      if (!perms.includes('prod')) return res.status(403).json({ error: 'Недостаточно прав' });
+      const m = /^data:image\/jpeg;base64,([A-Za-z0-9+\/=]+)$/.exec(String(b.image));
+      if (!m || m[1].length > 2e6) return res.status(400).json({ error: 'Фото не подходит или слишком большое' });
+      const auth = { apikey: SUPABASE_SECRET_KEY };
+      if (SUPABASE_SECRET_KEY.startsWith('eyJ')) auth.Authorization = `Bearer ${SUPABASE_SECRET_KEY}`;
+      const file = `${crypto.randomUUID()}.jpg`;
+      const upload = () => fetch(`${SUPABASE_URL}/storage/v1/object/photos/${file}`, {
+        method: 'POST', headers: { ...auth, 'Content-Type': 'image/jpeg' }, body: Buffer.from(m[1], 'base64')
+      });
+      let r = await upload();
+      if (!r.ok) { // при первом фото хранилища ещё нет: создаём и пробуем снова
+        await fetch(`${SUPABASE_URL}/storage/v1/bucket`, {
+          method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: 'photos', name: 'photos', public: true })
+        });
+        r = await upload();
+      }
+      if (!r.ok) throw new Error(await r.text());
+      return res.status(200).json({ url: `${SUPABASE_URL}/storage/v1/object/public/photos/${file}` });
+    }
     const rows = [];
     if (Array.isArray(b.products)) rows.push({ key: 'products', value: b.products });
     if (b.settings && typeof b.settings === 'object') rows.push({ key: 'settings', value: b.settings });
