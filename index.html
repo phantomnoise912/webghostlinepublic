@@ -307,13 +307,13 @@ body:not(.locked) .hero h1 span{animation:letter 1s var(--ease) forwards;animati
 @keyframes grow{from{transform:scaleY(0)}}
 .lrow{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--bd);font-size:14px}
 .lrow:last-child{border:0}
-.arow{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:10px 14px;align-items:center;padding:12px 14px;border-radius:12px;background:var(--sf2);border:1px solid var(--bd);margin-bottom:8px;transition:border-color .25s,transform .35s var(--ease)}
+.arow{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto auto;gap:10px 14px;align-items:center;padding:12px 14px;border-radius:12px;background:var(--sf2);border:1px solid var(--bd);margin-bottom:8px;transition:border-color .25s,transform .35s var(--ease)}
 .arow:hover{border-color:var(--ac);transform:translateX(3px)}
 .arow small{display:block;color:var(--mt)}
 .arow .in{width:96px;min-height:38px;padding:4px 10px}
 .arow label{display:flex;align-items:center;gap:6px;font-size:14px}
 .arow input[type=checkbox]{accent-color:var(--ac);width:18px;height:18px}
-@media(max-width:760px){.arow{grid-template-columns:1fr 1fr}.arow>div:first-child{grid-column:1/-1}}
+@media(max-width:760px){.arow{grid-template-columns:1fr 1fr}.arow>div:first-child,.arow[data-pid]>span.row{grid-column:1/-1}}
 .split{display:grid;grid-template-columns:minmax(0,250px) minmax(0,1fr);gap:14px}
 @media(max-width:720px){.split{grid-template-columns:1fr}}
 .thr{display:block;width:100%;text-align:left;padding:10px 12px;border-radius:12px;border:1px solid var(--bd);background:var(--sf2);margin-bottom:6px;transition:border-color .25s}
@@ -406,6 +406,7 @@ footer a{color:var(--tx)}
 
     <section class="wrap" id="catalog">
       <div class="cat-head reveal"><h2>Каталог</h2><span class="muted" id="catCount"></span></div>
+      <input class="in" type="search" id="catSearch" placeholder="Поиск по названию" aria-label="Поиск по названию" autocomplete="off" style="margin-bottom:8px">
       <div class="tabs" id="tabs" role="tablist" aria-label="Категории"></div>
       <div id="catSections"></div>
     </section>
@@ -719,9 +720,13 @@ function observe(root){
   if(!revealIO)revealIO=new IntersectionObserver(en=>en.forEach(x=>{if(x.isIntersecting){x.target.classList.add('in');revealIO.unobserve(x.target)}}),{rootMargin:'0px 0px -6% 0px',threshold:.06});
   els.forEach(e=>revealIO.observe(e));
 }
+const topList=()=>products.filter(p=>p.top).sort((a,b)=>a.top-b.top);
+let csq='';
 function renderCatalog(){
-  $('#tabs').innerHTML='<span class="pill" id="pill"></span><button class="tab" role="tab" data-tab="all">Все товары</button>'+CATS.map(c=>`<button class="tab" role="tab" data-tab="${c.id}">${c.name}</button>`).join('');
-  $('#catSections').innerHTML=CATS.map(c=>{const l=products.filter(p=>p.cat===c.id);return `<section class="cat-sec" id="cat-${c.id}" data-cat="${c.id}"><h3>${c.name}<span>${l.length}</span></h3><div class="grid">${l.map(card).join('')||'<p class="muted">Скоро появятся.</p>'}</div></section>`}).join('');
+  const hit=p=>p.name.toLowerCase().includes(csq);
+  const secs=[{id:'top',name:'Топ продаж',l:csq?[]:topList()},...CATS.map(c=>({...c,l:products.filter(p=>p.cat===c.id&&hit(p))}))].filter(c=>c.l.length||(!csq&&c.id!=='top'));
+  $('#tabs').innerHTML='<span class="pill" id="pill"></span><button class="tab" role="tab" data-tab="all">Все товары</button>'+secs.map(c=>`<button class="tab" role="tab" data-tab="${c.id}">${c.name}</button>`).join('');
+  $('#catSections').innerHTML=secs.map(c=>`<section class="cat-sec" id="cat-${c.id}" data-cat="${c.id}"><h3>${c.name}<span>${c.l.length}</span></h3><div class="grid">${c.l.map(card).join('')||'<p class="muted">Скоро появятся.</p>'}</div></section>`).join('')||'<p class="muted" style="padding:34px 0">Ничего не найдено. Попробуйте другое название.</p>';
   $('#catCount').textContent=`${products.length} ${plural(products.length,['товар','товара','товаров'])}`;
   observe($('#catSections'));spyOn=null;spy();
 }
@@ -734,6 +739,7 @@ if(fine){
   $('#catSections').addEventListener('pointermove',e=>{const c=e.target.closest('.card');if(!c)return;const r=c.getBoundingClientRect(),x=(e.clientX-r.left)/r.width,y=(e.clientY-r.top)/r.height;c.style.setProperty('--mx',x*100+'%');c.style.setProperty('--my',y*100+'%');c.style.transform=`perspective(900px) rotateX(${((.5-y)*6).toFixed(2)}deg) rotateY(${((x-.5)*8).toFixed(2)}deg) translateY(-6px)`});
   $('#catSections').addEventListener('pointerout',e=>{const c=e.target.closest('.card');if(c&&!c.contains(e.relatedTarget))c.style.transform=''});
 }
+$('#catSearch').addEventListener('input',e=>{csq=e.target.value.trim().toLowerCase();renderCatalog()});
 $('#tabs').addEventListener('click',e=>{
   const t=e.target.closest('[data-tab]');if(!t)return;const id=t.dataset.tab;
   const y=id==='all'?$('#catalog').getBoundingClientRect().top+scrollY-8:$('#cat-'+id).getBoundingClientRect().top+scrollY-116;
@@ -947,12 +953,12 @@ function aDash(){
   <div class="box"><h3>Последние заказы</h3>${orders.slice(0,5).map(o=>{const u=userById(o.uid);return `<div class="lrow"><span>№${o.id} · ${esc(u?u.email:'—')}</span><span class="st" data-s="${o.status}">${STATUS[o.status]}</span></div>`}).join('')||'<p class="muted">Заказов пока нет.</p>'}</div></div>`;
 }
 function aList(){
-  const q=asearch.toLowerCase(),l=products.filter(p=>(acat==='all'||p.cat===acat)&&(!q||p.name.toLowerCase().includes(q)));
-  return l.map(p=>`<div class="arow" data-pid="${p.id}"><div><b>${esc(p.name)}</b>${p.badge?` <span class="st">${esc(p.badge)}</span>`:''}<small>${catName(p.cat)}</small></div><label><input class="in" type="number" min="0" step="10" value="${p.price}" data-aprice aria-label="Цена"> ₽</label><label><input type="checkbox" data-astock ${p.inStock?'checked':''}> В наличии</label><span class="row"><button class="btn ghost sm" data-aedit>Изменить</button><button class="btn ghost sm" data-adup>Копия</button><button class="btn danger sm" data-adel>Удалить</button></span></div>`).join('')||'<p class="muted">Ничего не найдено.</p>';
+  const q=asearch.toLowerCase(),l=(acat==='top'?topList():products.filter(p=>acat==='all'||p.cat===acat)).filter(p=>(!q||p.name.toLowerCase().includes(q)));
+  return l.map(p=>`<div class="arow" data-pid="${p.id}"><div><b>${esc(p.name)}</b>${p.badge?` <span class="st">${esc(p.badge)}</span>`:''}<small>${catName(p.cat)}</small></div><label><input class="in" type="number" min="0" step="10" value="${p.price}" data-aprice aria-label="Цена"> ₽</label><label><input type="checkbox" data-astock ${p.inStock?'checked':''}> В наличии</label><label><input type="checkbox" data-atop ${p.top?'checked':''}> Топ продаж</label><span class="row">${q?'':'<button class="btn ghost sm" data-amove="-1" aria-label="Выше">↑</button><button class="btn ghost sm" data-amove="1" aria-label="Ниже">↓</button>'}<button class="btn ghost sm" data-aedit>Изменить</button><button class="btn ghost sm" data-adup>Копия</button><button class="btn danger sm" data-adel>Удалить</button></span></div>`).join('')||'<p class="muted">Ничего не найдено.</p>';
 }
 function aProd(){
   return `<div class="box"><h3>Массовое изменение цен</h3><form id="bulkForm" class="row" novalidate><select class="in" id="bDir" style="width:auto" aria-label="Действие"><option value="1"${bdir===1?' selected':''}>Повысить</option><option value="-1"${bdir===-1?' selected':''}>Понизить</option></select><select class="in" id="bCat" style="width:auto" aria-label="Какие товары"><option value="all">Все товары</option>${CATS.map(c=>`<option value="${c.id}"${bcat===c.id?' selected':''}>${c.name}</option>`).join('')}<option value="pick"${bcat==='pick'?' selected':''}>Выбранные вручную</option></select><label class="row"><input class="in" id="bPct" type="number" step="any" min="0" placeholder="%" style="width:100px" aria-label="Процент"><span class="muted">%</span></label><button class="btn ghost" type="submit">Применить</button></form><div id="bPick"${bcat==='pick'?'':' hidden'} style="margin-top:14px"><div class="row" style="margin-bottom:10px"><button class="btn ghost sm" type="button" data-pickall>Отметить все</button><button class="btn ghost sm" type="button" data-picknone>Снять все</button></div><div style="max-height:320px;overflow:auto;padding-right:6px">${products.map(p=>`<label class="opt"><input type="checkbox" data-pick="${p.id}"${picked.has(p.id)?' checked':''}><span>${esc(p.name)} · ${rub(p.price)}</span></label>`).join('')}</div></div></div>
-  <div class="row" style="margin-bottom:12px"><input class="in" id="aSearch" placeholder="Поиск по названию" style="flex:1;min-width:180px" value="${esc(asearch)}" aria-label="Поиск по названию"><select class="in" id="aCat" style="width:auto" aria-label="Фильтр по категории"><option value="all">Все категории</option>${CATS.map(c=>`<option value="${c.id}"${acat===c.id?' selected':''}>${c.name}</option>`).join('')}</select><button class="btn" data-anew>Добавить товар</button></div><div id="aList">${aList()}</div>`;
+  <div class="row" style="margin-bottom:12px"><input class="in" id="aSearch" placeholder="Поиск по названию" style="flex:1;min-width:180px" value="${esc(asearch)}" aria-label="Поиск по названию"><select class="in" id="aCat" style="width:auto" aria-label="Фильтр по категории"><option value="all">Все категории</option><option value="top"${acat==='top'?' selected':''}>Топ продаж</option>${CATS.map(c=>`<option value="${c.id}"${acat===c.id?' selected':''}>${c.name}</option>`).join('')}</select><button class="btn" data-anew>Добавить товар</button></div><div id="aList">${aList()}</div>`;
 }
 function aOrd(){
   const q=osearch.toLowerCase(),cnt=s=>s==='all'?orders.length:orders.filter(o=>o.status===s).length;
@@ -1024,9 +1030,17 @@ PV.addEventListener('click',async e=>{
   if(!isAdmin())return;
   if(t.closest('[data-pickall]')){products.forEach(p=>picked.add(p.id));return $$('[data-pick]').forEach(i=>i.checked=true)}
   if(t.closest('[data-picknone]')){picked.clear();return $$('[data-pick]').forEach(i=>i.checked=false)}
+  if(x=t.closest('[data-amove]')){
+    const p=prod(+x.closest('[data-pid]').dataset.pid),inTop=acat==='top';
+    const g=inTop?topList():products.filter(q=>q.cat===p.cat),o=g[g.indexOf(p)+ +x.dataset.amove];
+    if(!o)return;
+    if(inTop){const n=p.top;p.top=o.top;o.top=n}
+    else{const i=products.indexOf(p),j=products.indexOf(o);products[i]=o;products[j]=p}
+    save.prod();renderCatalog();$('#aList').innerHTML=aList();return;
+  }
   if(t.closest('[data-anew]'))return openEdit(0);
   if(x=t.closest('[data-aedit]'))return openEdit(+x.closest('[data-pid]').dataset.pid);
-  if(x=t.closest('[data-adup]')){const p=prod(+x.closest('[data-pid]').dataset.pid);products.push({...p,id:products.reduce((m,q)=>Math.max(m,q.id),0)+1,name:p.name+' (копия)'});save.prod();renderCatalog();renderProfile();return toast('Копия создана')}
+  if(x=t.closest('[data-adup]')){const p=prod(+x.closest('[data-pid]').dataset.pid);products.push({...p,id:products.reduce((m,q)=>Math.max(m,q.id),0)+1,name:p.name+' (копия)',top:0});save.prod();renderCatalog();renderProfile();return toast('Копия создана')}
   if(x=t.closest('[data-adel]')){const pid=+x.closest('[data-pid]').dataset.pid,p=prod(pid);if(await ask(`Удалить товар «${p.name}»?`)){products=products.filter(q=>q.id!==pid);cart=cart.filter(c=>c.id!==pid);save.prod();save.cart();renderCatalog();updBadge();renderProfile();toast('Товар удалён')}return}
   if(t.closest('[data-odel]')){const id=+t.closest('[data-oid]').dataset.oid;if(await ask(`Удалить заказ №${id} без возможности восстановления?`))await act('delOrder',{id},'Заказ удалён');return}
   if(x=t.closest('[data-owrite]')){supUid=x.dataset.owrite;atab='sup';return renderProfile()}
@@ -1043,6 +1057,7 @@ PV.addEventListener('click',async e=>{
 PV.addEventListener('change',e=>{
   if(!isAdmin())return;const t=e.target,row=t.closest('[data-pid]');
   if(row&&t.matches('[data-aprice]')){const p=prod(+row.dataset.pid),v=Math.max(0,Math.round(+t.value||0));p.price=v;t.value=v;save.prod();renderCatalog();toast('Цена обновлена')}
+  else if(row&&t.matches('[data-atop]')){const p=prod(+row.dataset.pid);p.top=t.checked?products.reduce((m,q)=>Math.max(m,q.top||0),0)+1:0;save.prod();renderCatalog();$('#aList').innerHTML=aList();toast(t.checked?'Добавлено в топ продаж':'Убрано из топа продаж')}
   else if(row&&t.matches('[data-astock]')){prod(+row.dataset.pid).inStock=t.checked;save.prod();renderCatalog();toast(t.checked?'Товар в наличии':'Товар отмечен как отсутствующий')}
   else if(t.matches('[data-ost]')){act('status',{id:+t.closest('[data-oid]').dataset.oid,status:t.value},'Статус изменён: '+STATUS[t.value])}
   else if(t.matches('[data-onote]')){const id=+t.closest('[data-oid]').dataset.oid,note=t.value.trim();sync('note',{id,note}).then(()=>toast('Заметка сохранена'),x=>toast(x.message,true))}
