@@ -508,9 +508,10 @@ const store={
 };
 const K={prod:'gl_products',users:'gl_users2',orders:'gl_orders',set:'gl_settings',cart:'gl_cart',sess:'gl_session2',msgs:'gl_msgs',theme:'gl_theme',snow:'gl_snow',age:'gl_age'};
 
-/* Администратор: доступ только при совпадении обеих контактных данных */
-const ADMINS=[['danisimov1205@mail.ru','+79160111205'],['a82639553@gmail.com','+79265536400']];
-const isAdminUser=u=>!!u&&ADMINS.some(([mail,tel])=>u.email===mail&&u.phone===tel);
+/* Права администратора присылает сервер */
+let myRole=null,adminMap={};
+const can=p=>!!myRole&&(myRole.owner||myRole.perms.includes(p));
+const PERM_NAMES={prod:'Товары',ord:'Заказы и обзор',cli:'Клиенты',sup:'Поддержка',set:'Настройки'};
 
 const CATS=[{id:'disp',name:'Одноразки'},{id:'pod',name:'Под-системы'},{id:'liq',name:'Жидкости'},{id:'tank',name:'Баки'},{id:'coil',name:'Испарители'}];
 const catName=id=>(CATS.find(c=>c.id===id)||{}).name||'';
@@ -565,7 +566,7 @@ let users=store.get(K.users,[]), orders=[], settings=Object.assign(defSettings()
 const save={prod:()=>{push({products});return store.set(K.prod,products)},users:()=>store.set(K.users,users.filter(u=>u.id===sessionId)),set:()=>{push({settings});return store.set(K.set,settings)},cart:()=>store.set(K.cart,cart)};
 const prod=id=>products.find(p=>p.id===id);
 const me=()=>users.find(u=>u.id===sessionId)||null;
-const isAdminAccount=()=>isAdminUser(me());
+const isAdminAccount=()=>!!me()&&!!myRole;
 /* Второй шаг входа: секретный код (в файле лежит только его хеш). Подтверждение действует до перезагрузки или выхода */
 /* Код админа проверяет сервер, в файле его нет */
 let adminCode='',pushQ=Promise.resolve();
@@ -575,7 +576,7 @@ async function storeApi(body){
 }
 function push(data){
   if(!isAdmin())return;
-  const body=JSON.stringify({code:adminCode,...data});
+  const body=JSON.stringify({code:adminCode,token,...data});
   pushQ=pushQ.then(()=>storeApi(body)).catch(x=>toast('Не сохранено для всех: '+x.message,true));
 }
 async function pull(){
@@ -599,14 +600,16 @@ function sync(action,data={}){
   const run=async()=>{
     const sid=sessionId,asAdmin=isAdmin()&&!personal;if(!sid||!token)return null;
     let r,d;
-    try{r=await fetch('/api/sync',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...data,...(asAdmin?{code:adminCode}:{token})})});d=await r.json()}catch(e){throw new Error('Нет связи с сервером. Попробуйте позже.')}
+    try{r=await fetch('/api/sync',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...data,token,...(asAdmin?{code:adminCode}:{})})});d=await r.json()}catch(e){throw new Error('Нет связи с сервером. Попробуйте позже.')}
     if(sid!==sessionId)return null;
     if(r.status===401){logout();throw new Error(d.error)}
+    if(r.status===403&&asAdmin&&d.error==='Нет прав администратора'){adminOk=false;myRole=null;renderProfile()}
     if(!r.ok)throw new Error(d.error||'Ошибка сервера');
+    myRole=d.role;adminMap=d.admins||adminMap;
     orders=d.orders;msgs=d.msgs;
     const own=d.users.find(u=>u.id===sid);
     users=asAdmin?d.users:(own?[own]:users);save.users();
-    const snap=JSON.stringify([d.orders,d.msgs,d.users]),changed=snap!==lastSnap;lastSnap=snap;
+    const snap=JSON.stringify([d.orders,d.msgs,d.users,d.role,d.admins]),changed=snap!==lastSnap;lastSnap=snap;
     return {...d,changed};
   };
   const p=syncQ.then(run);syncQ=p.catch(()=>{});
@@ -621,10 +624,12 @@ async function act(action,data,ok){
 /* Тихое обновление: не сбивает набранный текст и открытые формы */
 async function refresh(){
   if(document.hidden||!sessionId||!token)return;
+  const before=JSON.stringify(myRole);
   let d;try{d=await sync('get')}catch(e){return}
   if(!d||!d.changed)return;
   renderAuthUI();
   const h=$('#viewProfile');if(h.hidden)return;
+  if(before!==JSON.stringify(myRole))return renderProfile();
   const live=ptab==='orders'||ptab==='support'||(ptab==='admin'&&adminOk&&['dash','ord','cli','sup'].includes(atab));
   const f=document.activeElement,inside=f&&h.contains(f);
   if(!live||(inside&&(f.tagName==='SELECT'||f.matches('[data-onote]'))))return;
@@ -838,14 +843,14 @@ function remember(d){
   const u={created:Date.now(),...d.user};users=[u];token=d.token;store.set('gl_token',token);login(u);save.users();
 }
 function login(u){
-  adminOk=false;orders=[];msgs=[];lastSnap='';sessionId=u.id;store.set(K.sess,u.id);closeM('mAuth');$$('#loginForm input,#regForm input').forEach(i=>i.value='');
-  toast(isAdminAccount()?'Вы вошли. Для админ-панели нужен секретный код':'Вы вошли в аккаунт');renderAuthUI();
+  adminOk=false;myRole=null;adminMap={};orders=[];msgs=[];lastSnap='';sessionId=u.id;store.set(K.sess,u.id);closeM('mAuth');$$('#loginForm input,#regForm input').forEach(i=>i.value='');
+  toast('Вы вошли в аккаунт');renderAuthUI();
   refresh();
   if(afterAuth){const f=afterAuth;afterAuth=null;setTimeout(f,450)}else if(!$('#viewProfile').hidden)renderProfile();
 }
-function logout(){adminOk=false;adminCode='';token=null;orders=[];msgs=[];users=[];lastSnap='';sessionId=null;store.set(K.sess,null);store.set('gl_token',null);save.users();ptab='info';renderAuthUI();toast('Вы вышли из аккаунта');renderProfile()}
+function logout(){myRole=null;adminMap={};adminOk=false;adminCode='';token=null;orders=[];msgs=[];users=[];lastSnap='';sessionId=null;store.set(K.sess,null);store.set('gl_token',null);save.users();ptab='info';renderAuthUI();toast('Вы вышли из аккаунта');renderProfile()}
 const unread=u=>u?msgs.filter(m=>m.uid===u.id&&m.from==='admin'&&!m.seen).length:0;
-const unreadAdmin=()=>msgs.filter(m=>m.from==='user'&&!m.seen).length;
+const unreadAdmin=()=>!can('sup')?0:msgs.filter(m=>m.from==='user'&&!m.seen).length;
 function renderAuthUI(){
   const u=me();$('#mwho').innerHTML=u?`Вы вошли как <b style="color:var(--tx)">${esc(u.email)}</b>`:'Вы не вошли в аккаунт';
   $('#authBtn').classList.toggle('on',!!u);$('#authBtn').setAttribute('aria-label',u?'Открыть профиль':'Войти в аккаунт');
@@ -929,22 +934,28 @@ async function checkCode(){
   const er=$('#codeErr'),l=store.get('gl_codelock',{n:0,until:0}),left=Math.ceil((l.until-Date.now())/1000);
   if(left>0)return er.textContent=`Слишком много попыток. Подождите ${left} с.`;
   const code=$('#admCode').value.trim();
-  try{await storeApi(JSON.stringify({code}))}catch(x){
+  try{await storeApi(JSON.stringify({code,token}))}catch(x){
     if(x.message!=='Неверный код.')return er.textContent=x.message;
     if(++l.n>=5){l.n=0;l.until=Date.now()+60000}
     store.set('gl_codelock',l);$('#admCode').value='';
     return er.textContent=l.until>Date.now()?'Слишком много попыток. Подождите 60 с.':x.message;
   }
   store.set('gl_codelock',{n:0,until:0});adminCode=code;adminOk=true;
-  const d=await pull();if(d&&!d.products)push({products,settings});
+  const d=await pull();if(d&&!d.products&&myRole&&myRole.owner)push({products,settings});
   try{await sync('get')}catch(x){toast(x.message,true)}
   renderProfile();renderAuthUI();toast('Вы вошли как администратор');
 }
 function pAdmin(){
-  const body={dash:aDash,prod:aProd,ord:aOrd,cli:aCli,set:aSet,sup:aSup,data:aData}[atab]();
-  const t=[['dash','Обзор'],['prod','Товары'],['ord','Заказы'],['cli','Клиенты'],['sup','Поддержка'],['set','Настройки'],['data','Данные']];
+  const t=[['dash','Обзор',can('ord')],['prod','Товары',can('prod')],['ord','Заказы',can('ord')],['cli','Клиенты',can('cli')],['sup','Поддержка',can('sup')],['set','Настройки',can('set')],['data','Данные',myRole.owner],['adm','Админы',myRole.owner]].filter(x=>x[2]);
+  if(!t.length)return '<div class="box empty">Права пока не назначены.</div>';
+  if(!t.some(x=>x[0]===atab))atab=t[0][0];
+  const body={dash:aDash,prod:aProd,ord:aOrd,cli:aCli,set:aSet,sup:aSup,data:aData,adm:aAdm}[atab]();
   const nAw=orders.filter(o=>o.status==='awaiting').length,nUn=unreadAdmin();
   return `<div class="ptabs" style="margin-top:0">${t.map(x=>`<button class="tab${x[0]===atab?' active':''}" data-atab="${x[0]}">${x[1]}${x[0]==='ord'&&nAw?`<span class="n">${nAw}</span>`:''}${x[0]==='sup'&&nUn?`<span class="n">${nUn}</span>`:''}</button>`).join('')}</div>${body}`;
+}
+function aAdm(){
+  const list=users.filter(u=>adminMap[u.id]),rest=users.filter(u=>!adminMap[u.id]&&u.admin!=='owner');
+  return `<div class="box"><h3>Назначить администратора</h3><p class="muted" style="margin-bottom:12px">Человек должен быть уже зарегистрирован. Для входа в панель ему нужен секретный код.</p><select class="in" id="admAdd" aria-label="Выберите клиента"><option value="">Выберите аккаунт</option>${rest.map(u=>`<option value="${u.id}">${esc(u.email)} · ${esc(u.phone)}</option>`).join('')}</select></div>${list.map(u=>`<div class="box" data-adm="${u.id}"><h3 style="word-break:break-all">${esc(u.email)}</h3><p class="muted" style="margin-bottom:12px">${esc(u.phone)}</p>${Object.entries(PERM_NAMES).map(([k,n])=>`<label class="opt"><input type="checkbox" data-perm="${k}"${adminMap[u.id].includes(k)?' checked':''}> ${n}</label>`).join('')}<button class="btn danger sm" type="button" data-admdel>Снять администратора</button></div>`).join('')||'<div class="box empty">Других администраторов пока нет.</div>'}`;
 }
 function aDash(){
   const live=orders.filter(o=>o.status!=='cancelled'),rev=orders.filter(o=>PAID.includes(o.status)).reduce((a,o)=>a+o.total,0);
@@ -973,14 +984,14 @@ function aOrd(){
   return `<div class="chips">${['all',...Object.keys(STATUS)].map(s=>`<button class="chip${ofilter===s?' on':''}" data-ofil="${s}">${s==='all'?'Все':STATUS[s]} · ${cnt(s)}</button>`).join('')}</div><input class="in" id="oSearch" placeholder="Поиск: номер, email, телефон, Telegram" style="margin-bottom:14px" value="${esc(osearch)}" aria-label="Поиск по заказам"><div id="oList">${oListHTML(l)}</div>`;
 }
 function oListHTML(l){
-  return l.map(o=>{const u=userById(o.uid);return `<article class="ord" data-oid="${o.id}"><div class="ord-h"><b>Заказ №${o.id}</b><select class="in" style="width:auto;min-height:38px" data-ost aria-label="Статус заказа ${o.id}">${Object.keys(STATUS).map(s=>`<option value="${s}"${s===o.status?' selected':''}>${STATUS[s]}</option>`).join('')}</select></div><div class="meta"><span>Клиент: ${u?`${esc(u.email)} · ${esc(u.phone)} · ${esc(u.tg)} · ${esc(u.city)}`:'удалён'}</span><span>${fmtT(o.created)}</span><span>Место: ${esc(o.place)}</span></div><ul>${o.items.map(i=>`<li><span>${esc(i.name)} × ${i.qty}</span><span>${rub(i.price*i.qty)}</span></li>`).join('')}</ul>${o.comment?`<p class="muted" style="font-size:14px">Комментарий клиента: ${esc(o.comment)}</p>`:''}<label class="field" style="margin:10px 0"><span>Заметка администратора</span><input class="in" data-onote value="${esc(o.note||'')}" placeholder="Видна только вам"></label><div class="ord-h" style="margin:0"><b>${rub(o.total)}</b><span class="row"><button class="btn ghost sm" data-owrite="${o.uid}">Написать клиенту</button><button class="btn danger sm" data-odel>Удалить</button></span></div></article>`}).join('')||'<div class="box empty">Заказов не найдено.</div>';
+  return l.map(o=>{const u=userById(o.uid);return `<article class="ord" data-oid="${o.id}"><div class="ord-h"><b>Заказ №${o.id}</b><select class="in" style="width:auto;min-height:38px" data-ost aria-label="Статус заказа ${o.id}">${Object.keys(STATUS).map(s=>`<option value="${s}"${s===o.status?' selected':''}>${STATUS[s]}</option>`).join('')}</select></div><div class="meta"><span>Клиент: ${u?`${esc(u.email)} · ${esc(u.phone)} · ${esc(u.tg)} · ${esc(u.city)}`:'удалён'}</span><span>${fmtT(o.created)}</span><span>Место: ${esc(o.place)}</span></div><ul>${o.items.map(i=>`<li><span>${esc(i.name)} × ${i.qty}</span><span>${rub(i.price*i.qty)}</span></li>`).join('')}</ul>${o.comment?`<p class="muted" style="font-size:14px">Комментарий клиента: ${esc(o.comment)}</p>`:''}<label class="field" style="margin:10px 0"><span>Заметка администратора</span><input class="in" data-onote value="${esc(o.note||'')}" placeholder="Видна только вам"></label><div class="ord-h" style="margin:0"><b>${rub(o.total)}</b><span class="row">${can('sup')?`<button class="btn ghost sm" data-owrite="${o.uid}">Написать клиенту</button>`:''}<button class="btn danger sm" data-odel>Удалить</button></span></div></article>`}).join('')||'<div class="box empty">Заказов не найдено.</div>';
 }
 function aCli(){
   const q=csearch.toLowerCase(),l=users.filter(u=>!q||[u.email,u.phone,u.tg,u.city].join(' ').toLowerCase().includes(q));
   return `<input class="in" id="cSearch" placeholder="Поиск: email, телефон, Telegram, город" style="margin-bottom:14px" value="${esc(csearch)}" aria-label="Поиск по клиентам"><div id="cList">${cListHTML(l)}</div>`;
 }
 function cListHTML(l){
-  return l.map(u=>{const n=orders.filter(o=>o.uid===u.id).length;return `<div class="arow" data-uid="${u.id}" style="grid-template-columns:minmax(0,1fr) auto"><div><b>${esc(u.email)}</b>${isAdminUser(u)?' <span class="st">админ</span>':''}<small>${esc(u.phone)} · ${esc(u.tg)} · ${esc(u.city)} · ${esc(u.birth)}</small><small>Регистрация: ${fmtT(u.created)} · Заказов: ${n} · Сумма: ${rub(spent(u.id))}</small></div><span class="row"><button class="btn ghost sm" data-owrite="${u.id}">Написать</button><button class="btn ghost sm" data-ureset>Сбросить пароль</button>${u.id!==sessionId?'<button class="btn danger sm" data-udel>Удалить</button>':''}</span></div>`}).join('')||'<div class="box empty">Клиентов не найдено.</div>';
+  return l.map(u=>{const n=orders.filter(o=>o.uid===u.id).length;return `<div class="arow" data-uid="${u.id}" style="grid-template-columns:minmax(0,1fr) auto"><div><b>${esc(u.email)}</b>${u.admin?` <span class="st">${u.admin==='owner'?'главный админ':'админ'}</span>`:''}<small>${esc(u.phone)} · ${esc(u.tg)} · ${esc(u.city)} · ${esc(u.birth)}</small><small>Регистрация: ${fmtT(u.created)} · Заказов: ${n} · Сумма: ${rub(spent(u.id))}</small></div><span class="row">${can('sup')?`<button class="btn ghost sm" data-owrite="${u.id}">Написать</button>`:''}${u.admin==='owner'||(u.admin&&!myRole.owner)?'':`<button class="btn ghost sm" data-ureset>Сбросить пароль</button>${u.id!==sessionId?'<button class="btn danger sm" data-udel>Удалить</button>':''}`}</span></div>`}).join('')||'<div class="box empty">Клиентов не найдено.</div>';
 }
 function aSet(){
   return `<form class="box" id="setForm" novalidate><h3>Глобальные настройки</h3><label class="field"><span>Ближайшая дата привоза (ДД.ММ.ГГГГ)</span><input class="in" id="sArr" data-mask="date" inputmode="numeric" maxlength="10" value="${isoToDMY(settings.arrival)}"></label><label class="field"><span>Реквизиты для оплаты</span><textarea class="in" id="sReq">${esc(settings.requisites)}</textarea></label><label class="field"><span>Места встречи (по одному в строке)</span><textarea class="in" id="sPl">${esc(settings.places.join('\n'))}</textarea></label><label class="field"><span>Объявление на главной странице</span><input class="in" id="sAnn" maxlength="200" value="${esc(settings.ann)}" placeholder="Например: привоз в среду, заказы принимаем до вторника"></label><label class="opt"><input type="checkbox" id="sAnnOn" ${settings.annOn?'checked':''}> Показывать объявление</label><label class="opt"><input type="checkbox" id="sOpen" ${settings.open?'checked':''}> Принимать новые заказы</label><div class="err" id="sErr" role="alert"></div><button class="btn" type="submit">Сохранить</button></form>`;
@@ -1052,6 +1063,7 @@ PV.addEventListener('click',async e=>{
   if(t.closest('[data-odel]')){const id=+t.closest('[data-oid]').dataset.oid;if(await ask(`Удалить заказ №${id} без возможности восстановления?`))await act('delOrder',{id},'Заказ удалён');return}
   if(x=t.closest('[data-owrite]')){supUid=x.dataset.owrite;atab='sup';return renderProfile()}
   if(t.closest('[data-ureset]')){const uid=t.closest('[data-uid]').dataset.uid,u=userById(uid);if(await ask(`Сбросить пароль для ${u.email}? Будет создан временный пароль.`)){const pw=salt().slice(0,12);if(await act('resetPw',{uid,password:pw})){$('#qTxt').textContent='';await ask(`Временный пароль для ${u.email}: ${pw}. Передайте его клиенту. Он сможет сменить пароль в профиле.`)}}return}
+  if(x=t.closest('[data-admdel]')){const uid=x.closest('[data-adm]').dataset.adm,u=userById(uid);if(await ask(`Снять права администратора с ${u.email}?`))await act('setAdmin',{uid,perms:null},'Права сняты');return}
   if(t.closest('[data-delchat]')){const uid=supUid,u=userById(uid);if(await ask(`Удалить чат с ${u?u.email:'удалённым клиентом'}? Переписка исчезнет и у клиента.`)){supUid=null;await act('delChat',{uid},'Чат удалён')}return}
   if(t.closest('[data-udel]')){const uid=t.closest('[data-uid]').dataset.uid,u=userById(uid);if(await ask(`Удалить клиента ${u.email}? Его заказы останутся в списке.`))await act('delUser',{uid},'Клиент удалён');return}
   if(t.closest('[data-bkcopy]'))return copy(backup());
@@ -1070,6 +1082,8 @@ PV.addEventListener('change',e=>{
   else if(t.matches('[data-ost]')){act('status',{id:+t.closest('[data-oid]').dataset.oid,status:t.value},'Статус изменён: '+STATUS[t.value])}
   else if(t.matches('[data-onote]')){const id=+t.closest('[data-oid]').dataset.oid,note=t.value.trim();sync('note',{id,note}).then(()=>toast('Заметка сохранена'),x=>toast(x.message,true))}
   else if(t.id==='aTopAdd'){const p=prod(+t.value);if(p){p.top=products.reduce((m,q)=>Math.max(m,q.top||0),0)+1;save.prod();renderCatalog();$('#aList').innerHTML=aList();toast('Добавлено в топ продаж')}}
+  else if(t.id==='admAdd'){if(t.value)act('setAdmin',{uid:t.value,perms:[]},'Администратор добавлен. Отметьте его права')}
+  else if(t.matches('[data-perm]')){const box=t.closest('[data-adm]');act('setAdmin',{uid:box.dataset.adm,perms:$$('[data-perm]:checked',box).map(i=>i.dataset.perm)},'Права сохранены')}
   else if(t.id==='aCat'){acat=t.value;$('#aList').innerHTML=aList()}
   else if(t.id==='bDir')bdir=+t.value;
   else if(t.id==='bCat'){bcat=t.value;$('#bPick').hidden=bcat!=='pick'}
