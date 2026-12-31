@@ -101,7 +101,13 @@ module.exports = async (req, res) => {
         const qty = Math.min(99, Math.max(1, Math.floor(+i.qty) || 1));
         const p = shop.products ? shop.products.find(x => x.id === +i.id) : i;
         if (!p || p.inStock === false) throw fail(400, 'Часть товаров закончилась. Обновите страницу.');
-        return { id: +i.id, name: s(p.name, 200), price: Math.max(0, +p.price || 0), qty };
+        // Вкус, цвет или сопротивление: только из списка товара
+        const label = { disp: 'вкус', liq: 'вкус', pod: 'цвет', coil: 'сопротивление' }[p.cat];
+        const list = label && Array.isArray(p.opts) ? p.opts : [];
+        const opt = list.length ? String(i.opt || '') : '';
+        if (list.length && !list.includes(opt)) throw fail(400, `Выберите ${label}: ${p.name}`);
+        const name = s(p.name, 200) + (opt ? ` (${label}: ${s(opt, 60)})` : '');
+        return { id: +i.id, name, price: Math.max(0, +p.price || 0), qty };
       });
       const total = items.reduce((a, i) => a + i.price * i.qty, 0);
       const [o] = await db('orders', 'POST', { user_id: uid, items, total, place: s(b.place, 200), comment: s(b.comment, 400) });
