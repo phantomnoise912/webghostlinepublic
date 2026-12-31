@@ -958,6 +958,7 @@ function aDash(){
 }
 function aList(){
   const q=asearch.toLowerCase(),l=(acat==='top'?topList():products.filter(p=>acat==='all'||p.cat===acat)).filter(p=>(!q||p.name.toLowerCase().includes(q)));
+  if(acat==='all'){const rank=p=>CATS.findIndex(c=>c.id===p.cat);l.sort((x,y)=>rank(x)-rank(y))} /* порядок как в каталоге */
   const add=acat==='top'?`<select class="in" id="aTopAdd" style="margin-bottom:12px" aria-label="Добавить товар в топ продаж"><option value="">+ Добавить в топ существующий товар</option>${products.filter(p=>!p.top).map(p=>`<option value="${p.id}">${esc(p.name)} · ${catName(p.cat)}</option>`).join('')}</select>`:'';
   return add+(l.map(p=>`<div class="arow" data-pid="${p.id}"><div><b>${esc(p.name)}</b>${p.badge?` <span class="st">${esc(p.badge)}</span>`:''}<small>${catName(p.cat)}</small></div><label><input class="in" type="number" min="0" step="10" value="${p.price}" data-aprice aria-label="Цена"> ₽</label><label><input type="checkbox" data-astock ${p.inStock?'checked':''}> В наличии</label><label><input type="checkbox" data-atop ${p.top?'checked':''}> Топ продаж</label><span class="row">${q?'':'<button class="btn ghost sm" data-amove="-1" aria-label="Выше">↑</button><button class="btn ghost sm" data-amove="1" aria-label="Ниже">↓</button>'}<button class="btn ghost sm" data-aedit>Изменить</button><button class="btn ghost sm" data-adup>Копия</button><button class="btn danger sm" data-adel>Удалить</button></span></div>`).join('')||'<p class="muted">Ничего не найдено.</p>');
 }
