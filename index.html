@@ -208,6 +208,8 @@ body:not(.locked) .hero h1 span{animation:letter 1s var(--ease) forwards;animati
 .add[disabled]{opacity:.4;pointer-events:none}
 .add svg{width:20px;height:20px}
 .card.off .ph{filter:grayscale(1) brightness(.7)}
+/* Телефон: два товара в ряд */
+@media(max-width:620px){.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.cb{padding:10px;gap:6px}.cb h4{font-size:13px;overflow-wrap:anywhere}.price{font-size:15px}.stock-no{font-size:11px}.add{width:36px;height:36px;flex:none}.bdg{top:6px;left:6px;font-size:10px;padding:2px 8px}}
 .fly{position:fixed;z-index:130;width:18px;height:18px;border-radius:50%;background:var(--metal);box-shadow:0 0 16px rgba(200,215,240,.8);pointer-events:none}
 
 /* Окна */
@@ -474,6 +476,7 @@ footer a{color:var(--tx)}
       <label class="field"><span>Бейдж на карточке</span><select class="in" id="eBadge"><option value="">Нет</option><option>Хит</option><option>Новинка</option><option>Скидка</option></select></label>
     </div>
     <label class="field"><span>Описание</span><textarea class="in" id="eDesc"></textarea></label>
+    <label class="field" id="eOptBox"><span id="eOptLbl"></span><textarea class="in" id="eOpts"></textarea></label>
     <label class="field"><span>Фото: файл</span><input class="in" id="eFile" type="file" accept="image/*"></label>
     <label class="field"><span>Или ссылка на фото</span><input class="in" id="ePhoto" placeholder="https://..."></label>
     <label class="opt"><input type="checkbox" id="eStock"> В наличии</label>
@@ -515,6 +518,11 @@ const PERM_NAMES={prod:'Товары',ord:'Заказы и обзор',cli:'Кл
 
 const CATS=[{id:'disp',name:'Одноразки'},{id:'pod',name:'Под-системы'},{id:'liq',name:'Жидкости'},{id:'tank',name:'Баки'},{id:'coil',name:'Испарители'}];
 const catName=id=>(CATS.find(c=>c.id===id)||{}).name||'';
+/* Варианты товара: что выбирает покупатель в каждой категории */
+const OPT={disp:['Вкус','Вкусы'],liq:['Вкус','Вкусы'],pod:['Цвет','Цвета'],coil:['Сопротивление','Сопротивления']};
+const optList=p=>p&&OPT[p.cat]&&p.opts||[];
+const optOk=c=>{const l=optList(prod(c.id));return !l.length||l.includes(c.o)};
+const optText=c=>{const p=prod(c.id);return optList(p).includes(c.o)?`${OPT[p.cat][0]}: ${c.o}`:''};
 const STATUS={awaiting:'Ожидает оплаты',paid:'Оплачен',assembling:'Собираем заказ',ready:'Готов к получению',done:'Выдан',cancelled:'Отменён'};
 const FLOW=['awaiting','paid','assembling','ready','done'];
 const PAID=['paid','assembling','ready','done'];
@@ -783,10 +791,16 @@ $('#heroH').innerHTML=[...'GHOSTLINE'].map((c,i)=>`<span style="--i:${i}" aria-h
 
 function openProduct(id){
   const p=prod(id);if(!p)return;
-  $('#pBody').innerHTML=`<div class="pm">${photo(p)}<div><span class="tag">${catName(p.cat)}</span>${p.badge?` <span class="tag">${esc(p.badge)}</span>`:''}<h2 style="padding:0;font-size:clamp(18px,3vw,24px)">${esc(p.name)}</h2><span class="price">${rub(p.price)}</span><p>${esc(p.desc||'Описание появится позже.')}</p>${p.inStock?'':'<div class="note er" style="margin-bottom:14px">Сейчас нет в наличии. Напишите нам, и мы сообщим о поступлении.</div>'}<button class="btn block" data-add-close="${p.id}"${p.inStock?'':' disabled'}>Добавить в корзину</button></div></div>`;
+  $('#pBody').innerHTML=`<div class="pm">${photo(p)}<div><span class="tag">${catName(p.cat)}</span>${p.badge?` <span class="tag">${esc(p.badge)}</span>`:''}<h2 style="padding:0;font-size:clamp(18px,3vw,24px)">${esc(p.name)}</h2><span class="price">${rub(p.price)}</span><p>${esc(p.desc||'Описание появится позже.')}</p>${optList(p).length?`<div class="muted" style="font-weight:600;margin-bottom:8px">${OPT[p.cat][0]}</div><div class="chips">${optList(p).map((v,i)=>`<button type="button" class="chip${optList(p).length===1?' on':''}" data-opt="${i}">${esc(v)}</button>`).join('')}</div>`:''}${p.inStock?'':'<div class="note er" style="margin-bottom:14px">Сейчас нет в наличии. Напишите нам, и мы сообщим о поступлении.</div>'}<button class="btn block" data-add-close="${p.id}"${p.inStock?'':' disabled'}>Добавить в корзину</button></div></div>`;
   openM('mProd');
 }
-$('#pBody').addEventListener('click',e=>{const b=e.target.closest('[data-add-close]');if(b){addToCart(+b.dataset.addClose,b);closeM('mProd')}});
+$('#pBody').addEventListener('click',e=>{
+  const c=e.target.closest('[data-opt]');if(c){$$('#pBody [data-opt]').forEach(x=>x.classList.toggle('on',x===c));return}
+  const b=e.target.closest('[data-add-close]');if(!b)return;
+  const p=prod(+b.dataset.addClose),l=optList(p),on=$('#pBody [data-opt].on'),o=on?l[+on.dataset.opt]:'';
+  if(l.length&&!o)return toast('Сначала выберите '+OPT[p.cat][0].toLowerCase(),true);
+  addToCart(p.id,b,o);closeM('mProd');
+});
 
 /* Корзина */
 const cartCount=()=>cart.reduce((a,i)=>a+i.q,0);
@@ -797,15 +811,15 @@ function fly(from){
   const dx=b.left+b.width/2-sx,dy=b.top+b.height/2-sy;
   d.animate([{transform:'translate(0,0) scale(1)',opacity:1},{transform:`translate(${dx*.5}px,${dy*.5-60}px) scale(1.2)`,opacity:1,offset:.45},{transform:`translate(${dx}px,${dy}px) scale(.3)`,opacity:.3}],{duration:750,easing:'cubic-bezier(.45,0,.25,1)'}).onfinish=()=>d.remove();
 }
-function addToCart(id,from){const p=prod(id);if(!p||!p.inStock)return;const it=cart.find(c=>c.id===id);if(it)it.q=Math.min(99,it.q+1);else cart.push({id,q:1});save.cart();fly(from);setTimeout(()=>{updBadge(true);const cb=$('#cartBtn');cb.classList.remove('wig');void cb.offsetWidth;cb.classList.add('wig')},reduced?0:650);if($('#cart').classList.contains('open'))renderCart();toast('Добавлено: '+p.name)}
+function addToCart(id,from,o=''){const p=prod(id);if(!p||!p.inStock)return;if(optList(p).length&&!o)return openProduct(id);const it=cart.find(c=>c.id===id&&(c.o||'')===o);if(it)it.q=Math.min(99,it.q+1);else cart.push({id,q:1,o});save.cart();fly(from);setTimeout(()=>{updBadge(true);const cb=$('#cartBtn');cb.classList.remove('wig');void cb.offsetWidth;cb.classList.add('wig')},reduced?0:650);if($('#cart').classList.contains('open'))renderCart();toast('Добавлено: '+p.name)}
 function updBadge(b){cart=cart.filter(c=>prod(c.id));const n=cartCount(),el=$('#cartBadge');el.hidden=!n;el.textContent=n;if(b){el.classList.remove('bump');void el.offsetWidth;el.classList.add('bump')}}
 function renderCart(){
   updBadge();const l=$('#cartList');
-  l.innerHTML=cart.length?cart.map(c=>{const p=prod(c.id);return `<div class="ci" data-id="${p.id}">${photo(p)}<div><b>${esc(p.name)}</b><span class="muted">${rub(p.price)}</span><div class="qty"><button data-q="-1" aria-label="Меньше">−</button><span>${c.q}</span><button data-q="1" aria-label="Больше">+</button></div></div><button class="rm" data-rm aria-label="Удалить">✕</button></div>`}).join(''):'<div class="empty"><p>В корзине пока пусто.</p><br><button class="btn ghost" data-nav="catalog">Выбрать товары</button></div>';
+  l.innerHTML=cart.length?cart.map(c=>{const p=prod(c.id);return `<div class="ci" data-i="${cart.indexOf(c)}">${photo(p)}<div><b>${esc(p.name)}</b>${optText(c)?`<small class="muted" style="display:block">${esc(optText(c))}</small>`:optOk(c)?'':'<small class="stock-no" style="display:block">Удалите и добавьте заново: выберите вариант</small>'}<span class="muted">${rub(p.price)}</span><div class="qty"><button data-q="-1" aria-label="Меньше">−</button><span>${c.q}</span><button data-q="1" aria-label="Больше">+</button></div></div><button class="rm" data-rm aria-label="Удалить">✕</button></div>`}).join(''):'<div class="empty"><p>В корзине пока пусто.</p><br><button class="btn ghost" data-nav="catalog">Выбрать товары</button></div>';
   $('#cartTotal').textContent=rub(cartTotal());$('#checkoutBtn').disabled=!cart.length;
 }
 $('#cartList').addEventListener('click',e=>{
-  const row=e.target.closest('.ci');if(!row)return;const id=+row.dataset.id,it=cart.find(c=>c.id===id);if(!it)return;const q=e.target.closest('[data-q]');
+  const row=e.target.closest('.ci');if(!row)return;const it=cart[+row.dataset.i];if(!it)return;const q=e.target.closest('[data-q]');
   if(q){it.q=Math.min(99,it.q+ +q.dataset.q);if(it.q<1)cart=cart.filter(c=>c!==it)}else if(e.target.closest('[data-rm]'))cart=cart.filter(c=>c!==it);else return;
   save.cart();renderCart();
 });
@@ -867,14 +881,15 @@ function startCheckout(){
   if(!settings.open){toast('Приём заказов временно приостановлен.',true);return}
   if(!me()){cartToggle(false);openAuth(startCheckout);return}
   if(cart.some(c=>{const p=prod(c.id);return !p||!p.inStock})){toast('Часть товаров закончилась. Удалите их из корзины.',true);return}
+  if(!cart.every(optOk)){toast('Выберите вариант у товаров заново (удалите их из корзины и добавьте снова).',true);return}
   cartToggle(false);
-  const items=cart.map(c=>{const p=prod(c.id);return `<div><span>${esc(p.name)} × ${c.q}</span><b>${rub(p.price*c.q)}</b></div>`}).join('');
+  const items=cart.map(c=>{const p=prod(c.id);return `<div><span>${esc(p.name)}${optText(c)?` (${esc(optText(c))})`:''} × ${c.q}</span><b>${rub(p.price*c.q)}</b></div>`}).join('');
   $('#coBody').innerHTML=`<h2>Оформление заказа</h2><div class="sum">${items}<div style="border-top:1px solid var(--bd);padding-top:6px"><span>Итого</span><b>${rub(cartTotal())}</b></div></div><div class="note in2" style="margin-bottom:14px">Ближайшая дата привоза: <b>${fmtD(settings.arrival)}</b></div><form id="coForm"><p class="muted" style="margin-bottom:8px;font-weight:600">Удобное место встречи</p>${settings.places.map((pl,i)=>`<label class="opt"><input type="radio" name="pl" value="${esc(pl)}"${i===0?' checked':''}><span>${esc(pl)}</span></label>`).join('')}<label class="field" style="margin-top:12px"><span>Комментарий (необязательно)</span><textarea class="in" id="coCom" maxlength="400"></textarea></label><button class="btn block" type="submit">Перейти к оплате</button></form>`;
   openM('mCo');
   $('#coForm').onsubmit=async e=>{
     e.preventDefault();const pl=$('input[name=pl]:checked',$('#coForm')),btn=$('button[type=submit]',$('#coForm'));
     btn.disabled=true;
-    const d=await act('order',{items:cart.map(c=>{const p=prod(c.id);return{id:p.id,name:p.name,price:p.price,qty:c.q}}),place:pl?pl.value:'',comment:$('#coCom').value.trim()});
+    const d=await act('order',{items:cart.map(c=>{const p=prod(c.id);return{id:p.id,name:p.name,price:p.price,qty:c.q,opt:c.o||''}}),place:pl?pl.value:'',comment:$('#coCom').value.trim()});
     btn.disabled=false;
     if(!d)return;
     cart=[];save.cart();updBadge();showPay(d.created);
@@ -1023,8 +1038,10 @@ let editId=0,newPhoto='';
 function openEdit(id){
   const p=id?prod(id):null;editId=id||0;$('#eT').textContent=p?'Изменить товар':'Новый товар';
   $('#eCat').innerHTML=CATS.map(c=>`<option value="${c.id}">${c.name}</option>`).join('');
-  $('#eName').value=p?p.name:'';$('#eCat').value=p?p.cat:'pod';$('#ePrice').value=p?p.price:1000;$('#eBadge').value=p?p.badge||'':'';$('#eDesc').value=p?p.desc:'';$('#ePhoto').value=p&&p.photo&&!p.photo.startsWith('data:')?p.photo:'';$('#eFile').value='';$('#eStock').checked=p?p.inStock:true;$('#eErr').textContent='';newPhoto=p?p.photo:'';openM('mEdit');
+  $('#eName').value=p?p.name:'';$('#eCat').value=p?p.cat:'pod';$('#ePrice').value=p?p.price:1000;$('#eBadge').value=p?p.badge||'':'';$('#eDesc').value=p?p.desc:'';$('#ePhoto').value=p&&p.photo&&!p.photo.startsWith('data:')?p.photo:'';$('#eFile').value='';$('#eStock').checked=p?p.inStock:true;$('#eErr').textContent='';newPhoto=p?p.photo:'';$('#eOpts').value=p&&p.opts?p.opts.join('\n'):'';optField();openM('mEdit');
 }
+function optField(){const o=OPT[$('#eCat').value];$('#eOptBox').hidden=!o;if(o)$('#eOptLbl').textContent=o[1]+' (по одному в строке)'}
+$('#eCat').onchange=optField;
 $('#eFile').onchange=function(){
   const f=this.files[0];if(!f)return;const r=new FileReader();
   r.onload=()=>{const img=new Image();img.onload=()=>{const s=Math.min(1,640/Math.max(img.width,img.height)),c=document.createElement('canvas');c.width=Math.round(img.width*s);c.height=Math.round(img.height*s);c.getContext('2d').drawImage(img,0,0,c.width,c.height);newPhoto=c.toDataURL('image/jpeg',.8);$('#ePhoto').value='';toast('Фото загружено')};img.onerror=()=>toast('Не удалось прочитать изображение',true);img.src=r.result};r.readAsDataURL(f);
@@ -1035,7 +1052,7 @@ $('#editForm').onsubmit=e=>{
   e.preventDefault();const n=$('#eName').value.trim(),pr=Math.round(+$('#ePrice').value);
   if(n.length<2)return $('#eErr').textContent='Введите название товара.';
   if($('#ePrice').value===''||!(pr>=0))return $('#eErr').textContent='Укажите цену числом.';
-  const data={name:n,cat:$('#eCat').value,price:pr,desc:$('#eDesc').value.trim(),inStock:$('#eStock').checked,photo:newPhoto,badge:$('#eBadge').value};
+  const data={name:n,cat:$('#eCat').value,price:pr,desc:$('#eDesc').value.trim(),inStock:$('#eStock').checked,photo:newPhoto,badge:$('#eBadge').value,opts:OPT[$('#eCat').value]?[...new Set($('#eOpts').value.split('\n').map(v=>v.trim().slice(0,60)).filter(Boolean))]:[]};
   if(editId)Object.assign(prod(editId),data);else products.push({id:products.reduce((m,p)=>Math.max(m,p.id),0)+1,...data});
   if(!save.prod())toast('Не хватило места в хранилище. Используйте ссылку на фото вместо файла.',true);
   closeM('mEdit');renderCatalog();updBadge();renderProfile();toast('Товар сохранён');
