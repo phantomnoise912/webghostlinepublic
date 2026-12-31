@@ -593,8 +593,10 @@ const isAdmin=()=>adminOk&&isAdminAccount();
 /* Обмен заказами, сообщениями и профилями с сервером */
 let syncQ=Promise.resolve(),lastSnap='';
 function sync(action,data={}){
+  /* Личные действия админ выполняет как обычный клиент: по пропуску, без кода */
+  const personal=['order','cancel','profile'].includes(action)||(['msg','seen'].includes(action)&&!data.uid);
   const run=async()=>{
-    const sid=sessionId,asAdmin=isAdmin();if(!sid||!token)return null;
+    const sid=sessionId,asAdmin=isAdmin()&&!personal;if(!sid||!token)return null;
     let r,d;
     try{r=await fetch('/api/sync',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...data,...(asAdmin?{code:adminCode}:{token})})});d=await r.json()}catch(e){throw new Error('Нет связи с сервером. Попробуйте позже.')}
     if(sid!==sessionId)return null;
@@ -606,7 +608,9 @@ function sync(action,data={}){
     const snap=JSON.stringify([d.orders,d.msgs,d.users]),changed=snap!==lastSnap;lastSnap=snap;
     return {...d,changed};
   };
-  const p=syncQ.then(run);syncQ=p.catch(()=>{});return p;
+  const p=syncQ.then(run);syncQ=p.catch(()=>{});
+  if(personal&&isAdmin())sync('get').catch(()=>{}); /* вернуть админские списки */
+  return p;
 }
 /* Действие с сервером: показывает ошибку и перерисовывает кабинет */
 async function act(action,data,ok){
