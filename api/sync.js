@@ -128,7 +128,9 @@ module.exports = async (req, res) => {
       const id = s(b.uid, 80);
       const target = (await db(`users?id=${eq(id)}&select=*`))[0];
       if (!target || isOwner(target)) throw fail(400, 'Этому аккаунту нельзя изменить права');
-      if (Array.isArray(b.perms)) admins[id] = PERMS.filter(p => b.perms.includes(p));
+      // Дата назначения лежит в списке прав и не меняется при их редактировании
+      const since = admins[id] ? admins[id].find(x => x.startsWith('since:')) || 'since:0' : 'since:' + Date.now();
+      if (Array.isArray(b.perms)) admins[id] = [...PERMS.filter(p => b.perms.includes(p)), since];
       else delete admins[id];
       await saveAdmins();
     } else if (admin && b.action === 'delChat') {
@@ -161,7 +163,7 @@ module.exports = async (req, res) => {
       created,
       role,
       admins: admin && owner ? admins : undefined,
-      users: users.map(u => ({ ...client(u), admin: admin && (isOwner(u) ? 'owner' : admins[u.id] ? 'admin' : '') })),
+      users: users.map(u => ({ ...client(u), admin: admin && (isOwner(u) ? 'owner' : admins[u.id] ? 'admin' : ''), since: admin && admins[u.id] ? +((admins[u.id].find(x => x.startsWith('since:')) || '').slice(6)) : 0 })),
       orders: orders.map(o => ({
         id: o.id, uid: o.user_id, items: o.items, total: +o.total, place: o.place, comment: o.comment,
         status: o.status, created: Date.parse(o.created_at), note: can('ord') ? o.note : ''
