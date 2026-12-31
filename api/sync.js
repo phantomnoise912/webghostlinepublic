@@ -3,6 +3,10 @@ const crypto = require('crypto');
 const hash = v => crypto.createHash('sha256').update(String(v || '')).digest();
 const STATUSES = ['awaiting', 'paid', 'assembling', 'ready', 'done', 'cancelled'];
 const s = (v, n) => String(v || '').trim().slice(0, n);
+// Главный администратор. Только он назначает остальных
+const OWNER_EMAIL = 'danisimov1205@mail.ru', OWNER_PHONE = '+79160111205';
+const isOwner = u => u.email === OWNER_EMAIL && u.phone === OWNER_PHONE;
+const PERMS = ['prod', 'ord', 'cli', 'sup', 'set'];
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
 // Проверка пропуска, который выдаёт auth.js при входе
@@ -29,10 +33,10 @@ module.exports = async (req, res) => {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Метод не поддерживается' });
   if (!SUPABASE_URL || !SUPABASE_SECRET_KEY) return res.status(500).json({ error: 'Сервер не настроен' });
 
-  const db = async (path, method = 'GET', body) => {
+  const db = async (path, method = 'GET', body, prefer) => {
     const r = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
       method,
-      headers: { apikey: SUPABASE_SECRET_KEY, 'Content-Type': 'application/json', Prefer: 'return=representation' },
+      headers: { apikey: SUPABASE_SECRET_KEY, 'Content-Type': 'application/json', Prefer: prefer || 'return=representation' },
       body: body ? JSON.stringify(body) : undefined
     });
     const text = await r.text();
@@ -46,7 +50,17 @@ module.exports = async (req, res) => {
   try {
     const b = req.body || {};
     const admin = b.code !== undefined;
-    let uid = null, me = null;
+    // Пропуск нужен всегда: по нему видно, кто именно выполняет действие
+    const uid = userId(b.token, SUPABASE_SECRET_KEY);
+    const me0 = uid ? (await db(`users?id=${eq(uid)}&select=*`))[0] : null;
+    if (!me0) throw fail(401, 'Войдите в аккаунт заново');
+    let me = me0;
+
+    const row = (await db('app_data?key=eq.admins&select=value'))[0];
+    const admins = (row && row.value) || {};
+    const owner = isOwner(me);
+    const role = owner ? { owner: true, perms: PERMS } : admins[uid] ? { owner: false, perms: admins[uid] } : null;
+    const can = p => admin && !!role && role.perms.includes(p);
 
     if (admin) {
       if (!ADMIN_CODE || ADMIN_CODE.length < 12) throw fail(500, 'Задайте ADMIN_CODE на Vercel (от 12 символов)');
@@ -54,11 +68,17 @@ module.exports = async (req, res) => {
         await new Promise(r => setTimeout(r, 1000));
         throw fail(403, 'Неверный код.');
       }
-    } else {
-      uid = userId(b.token, SUPABASE_SECRET_KEY);
-      if (uid) me = (await db(`users?id=${eq(uid)}&select=*`))[0];
-      if (!me) throw fail(401, 'Войдите в аккаунт заново');
+      if (!role) throw fail(403, 'Нет прав администратора');
+      const need = { msg: 'sup', seen: 'sup', delChat: 'sup', status: 'ord', note: 'ord', delOrder: 'ord', delUser: 'cli', resetPw: 'cli' }[b.action];
+      if (need && !can(need)) throw fail(403, 'Недостаточно прав');
+      if ((b.action === 'clear' || b.action === 'setAdmin') && !owner) throw fail(403, 'Это может только главный администратор');
+      if (b.action === 'delUser' || b.action === 'resetPw') {
+        const target = (await db(`users?id=${eq(s(b.uid, 80))}&select=*`))[0];
+        if (target && isOwner(target)) throw fail(403, 'Главного администратора так изменить нельзя');
+        if (target && admins[target.id] && !owner) throw fail(403, 'Администраторов меняет только главный');
+      }
     }
+    const saveAdmins = () => db('app_data?on_conflict=key', 'POST', [{ key: 'admins', value: admins }], 'resolution=merge-duplicates');
 
     let created = null;
     const say = (user_id, sender, text) => db('messages', 'POST', { user_id: String(user_id), sender, text });
@@ -104,12 +124,20 @@ module.exports = async (req, res) => {
     } else if (admin && b.action === 'delOrder') {
       await db(`orders?id=${eq(+b.id)}`, 'DELETE');
       await renumber();
+    } else if (admin && b.action === 'setAdmin') {
+      const id = s(b.uid, 80);
+      const target = (await db(`users?id=${eq(id)}&select=*`))[0];
+      if (!target || isOwner(target)) throw fail(400, 'Этому аккаунту нельзя изменить права');
+      if (Array.isArray(b.perms)) admins[id] = PERMS.filter(p => b.perms.includes(p));
+      else delete admins[id];
+      await saveAdmins();
     } else if (admin && b.action === 'delChat') {
       const owner = s(b.uid, 80);
       if (owner) await db(`messages?user_id=${eq(owner)}`, 'DELETE');
     } else if (admin && b.action === 'delUser') {
       await db(`messages?user_id=${eq(s(b.uid, 80))}`, 'DELETE');
       await db(`users?id=${eq(s(b.uid, 80))}`, 'DELETE');
+      if (admins[s(b.uid, 80)]) { delete admins[s(b.uid, 80)]; await saveAdmins(); }
     } else if (admin && b.action === 'resetPw') {
       const pw = String(b.password || '');
       if (pw.length < 8 || pw.length > 72) throw fail(400, 'Пароль: от 8 символов');
@@ -121,18 +149,22 @@ module.exports = async (req, res) => {
       await db('messages?id=gt.0', 'DELETE');
     } else if (b.action !== 'get') throw fail(400, 'Неизвестное действие');
 
-    const mine = admin ? '' : `&user_id=${eq(uid)}`;
+    // Без нужного права администратор получает только своё, как обычный клиент
+    const mine = `&user_id=${eq(uid)}`;
+    const seeOrders = can('ord') || can('cli'), seeUsers = seeOrders || can('sup');
     const [orders, msgs, users] = await Promise.all([
-      db(`orders?select=*&order=id.desc&limit=1000${mine}`),
-      db(`messages?select=*&order=id.desc&limit=1000${mine}`),
-      admin ? db('users?select=*&limit=1000') : [me]
+      db(`orders?select=*&order=id.desc&limit=1000${seeOrders ? '' : mine}`),
+      db(`messages?select=*&order=id.desc&limit=1000${can('sup') ? '' : mine}`),
+      seeUsers ? db('users?select=*&limit=1000') : [me]
     ]);
     return res.status(200).json({
       created,
-      users: users.map(client),
+      role,
+      admins: admin && owner ? admins : undefined,
+      users: users.map(u => ({ ...client(u), admin: admin && (isOwner(u) ? 'owner' : admins[u.id] ? 'admin' : '') })),
       orders: orders.map(o => ({
         id: o.id, uid: o.user_id, items: o.items, total: +o.total, place: o.place, comment: o.comment,
-        status: o.status, created: Date.parse(o.created_at), note: admin ? o.note : ''
+        status: o.status, created: Date.parse(o.created_at), note: can('ord') ? o.note : ''
       })),
       msgs: msgs.reverse().map(m => ({ id: m.id, uid: m.user_id, from: m.sender, text: m.text, seen: m.seen, ts: Date.parse(m.created_at) }))
     });
