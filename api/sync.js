@@ -21,6 +21,17 @@ function userId(token, key) {
   } catch (e) { return null; }
 }
 
+// Удобное клиенту время встречи
+function meeting(m) {
+  if (!m || typeof m !== 'object') return null;
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(m.date) ? m.date : '';
+  const time = v => /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : '';
+  const any = m.any === true, from = any ? '' : time(m.from), to = any ? '' : time(m.to);
+  if (from && to && from >= to) throw fail(400, 'Время «до» должно быть позже времени «от»');
+  const note = s(m.note, 200);
+  return any || date || from || to || note ? { any, date, from, to, note } : null;
+}
+
 const client = u => ({
   id: String(u.id), email: u.email, phone: u.phone,
   birth: u.birth_date ? u.birth_date.split('-').reverse().join('.') : '',
@@ -81,6 +92,8 @@ module.exports = async (req, res) => {
     const saveAdmins = () => db('app_data?on_conflict=key', 'POST', [{ key: 'admins', value: admins }], 'resolution=merge-duplicates');
 
     let created = null;
+    const costRow = (await db('app_data?key=eq.costs&select=value'))[0];
+    const costs = (costRow && costRow.value) || {};
     const say = (user_id, sender, text) => db('messages', 'POST', { user_id: String(user_id), sender, text });
 
     if (b.action === 'msg') {
@@ -111,13 +124,18 @@ module.exports = async (req, res) => {
         if (watts.length && !watts.includes(watt)) throw fail(400, `Выберите мощность: ${p.name}`);
         const chosen = [opt && `${label}: ${s(opt, 60)}`, watt && `мощность: ${s(watt, 60)}`].filter(Boolean).join(', ');
         const name = s(p.name, 200) + (chosen ? ` (${chosen})` : '');
-        return { id: +i.id, name, price: Math.max(0, +p.price || 0), qty };
+        const item = { id: +i.id, name, price: Math.max(0, +p.price || 0), qty };
+        if (costs[+i.id] !== undefined) item.cost = +costs[+i.id];
+        return item;
       });
       const total = items.reduce((a, i) => a + i.price * i.qty, 0);
-      const [o] = await db('orders', 'POST', { user_id: uid, items, total, place: s(b.place, 200), comment: s(b.comment, 400) });
+      const meet = meeting(b.meet);
+      const [o] = await db('orders', 'POST', { user_id: uid, items, total, place: s(b.place, 200), comment: s(b.comment, 400), ...(meet && { meet }) });
       created = o.id;
     } else if (!admin && b.action === 'cancel') {
       await db(`orders?id=${eq(+b.id)}&user_id=${eq(uid)}&status=eq.awaiting`, 'PATCH', { status: 'cancelled' });
+    } else if (!admin && b.action === 'meet') {
+      await db(`orders?id=${eq(+b.id)}&user_id=${eq(uid)}&status=not.in.(done,cancelled)`, 'PATCH', { meet: meeting(b.meet) });
     } else if (!admin && b.action === 'profile') {
       const birth = s(b.birth, 10).split('.').reverse().join('-');
       const date = new Date(birth);
@@ -171,11 +189,14 @@ module.exports = async (req, res) => {
     ]);
     return res.status(200).json({
       created,
+      costs: can('prod') || can('ord') ? costs : undefined,
       role,
       admins: admin && owner ? admins : undefined,
       users: users.map(u => ({ ...client(u), admin: admin && (isOwner(u) ? 'owner' : admins[u.id] ? 'admin' : ''), since: admin && admins[u.id] ? +((admins[u.id].find(x => x.startsWith('since:')) || '').slice(6)) : 0 })),
       orders: orders.map(o => ({
-        id: o.id, uid: o.user_id, items: o.items, total: +o.total, place: o.place, comment: o.comment,
+        id: o.id, uid: o.user_id, meet: o.meet || null,
+        // Себестоимость видят только админы с доступом к заказам
+        items: o.items.map(({ cost, ...i }) => can('ord') ? { ...i, cost: cost ?? costs[i.id] } : i), total: +o.total, place: o.place, comment: o.comment,
         status: o.status, created: Date.parse(o.created_at), note: can('ord') ? o.note : ''
       })),
       msgs: msgs.reverse().map(m => ({ id: m.id, uid: m.user_id, from: m.sender, text: m.text, seen: m.seen, ts: Date.parse(m.created_at) }))

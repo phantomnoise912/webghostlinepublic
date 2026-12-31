@@ -28,7 +28,7 @@ module.exports = async (req, res) => {
 
   try {
     if (req.method === 'GET') {
-      const r = await fetch(`${url}?select=key,value&key=neq.admins`, { headers });
+      const r = await fetch(`${url}?select=key,value&key=not.in.(admins,costs)`, { headers });
       if (!r.ok) throw new Error(await r.text());
       return res.status(200).json(Object.fromEntries((await r.json()).map(x => [x.key, x.value])));
     }
@@ -51,7 +51,7 @@ module.exports = async (req, res) => {
     const row = await get('app_data?key=eq.admins&select=value');
     const perms = isOwner(me) ? PERMS : row && row.value[uid];
     if (!perms) return res.status(403).json({ error: 'Нет прав администратора' });
-    if ((b.products && !perms.includes('prod')) || (b.settings && !perms.includes('set'))) return res.status(403).json({ error: 'Недостаточно прав' });
+    if ((b.products && !perms.includes('prod')) || (b.settings && !perms.includes('set')) || (b.costs && !perms.includes('prod'))) return res.status(403).json({ error: 'Недостаточно прав' });
     // Фото складываются в Supabase Storage, а в каталоге хранится только ссылка
     if (b.image) {
       if (!perms.includes('prod')) return res.status(403).json({ error: 'Недостаточно прав' });
@@ -77,6 +77,8 @@ module.exports = async (req, res) => {
     const rows = [];
     if (Array.isArray(b.products)) rows.push({ key: 'products', value: b.products });
     if (b.settings && typeof b.settings === 'object') rows.push({ key: 'settings', value: b.settings });
+    // Себестоимость лежит отдельно и наружу не отдаётся
+    if (b.costs && typeof b.costs === 'object') rows.push({ key: 'costs', value: b.costs });
     if (rows.length) {
       const r = await fetch(`${url}?on_conflict=key`, {
         method: 'POST',
