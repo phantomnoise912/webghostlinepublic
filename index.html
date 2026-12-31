@@ -476,6 +476,7 @@ footer a{color:var(--tx)}
       <label class="field"><span>Бейдж на карточке</span><select class="in" id="eBadge"><option value="">Нет</option><option>Хит</option><option>Новинка</option><option>Скидка</option></select></label>
     </div>
     <label class="field"><span>Описание</span><textarea class="in" id="eDesc"></textarea></label>
+    <label class="field" id="eCostBox"><span>Себестоимость (СС), ₽. Видна только в админ-панели</span><input class="in" type="number" min="0" id="eCost"></label>
     <label class="field" id="eOptBox"><span id="eOptLbl"></span><textarea class="in" id="eOpts"></textarea></label>
     <label class="field" id="eWattBox"><span>Ватты (по одному в строке)</span><textarea class="in" id="eWatts"></textarea></label>
     <div class="field" id="ePics"></div>
@@ -531,6 +532,25 @@ const optText=c=>{const p=prod(c.id);return[optList(p).includes(c.o)?`${OPT[p.ca
 const STATUS={awaiting:'Ожидает оплаты',paid:'Оплачен',assembling:'Собираем заказ',ready:'Готов к получению',done:'Выдан',cancelled:'Отменён'};
 const FLOW=['awaiting','paid','assembling','ready','done'];
 const PAID=['paid','assembling','ready','done'];
+const fmtArr=()=>fmtD(settings.arrival)+(settings.arrivalTime?`, не раньше ${settings.arrivalTime}`:'');
+const meetText=m=>{if(!m)return 'не указано';const t=m.any?'время не важно':[m.from&&'от '+m.from,m.to&&'до '+m.to].filter(Boolean).join(' ');return[m.date&&fmtD(m.date),t,m.note&&'«'+m.note+'»'].filter(Boolean).join(', ')};
+const meetFields=m=>{m=m||{};return `<p class="muted" style="margin:12px 0 8px;font-weight:600">Когда вам удобно встретиться</p><label class="opt"><input type="checkbox" id="mtAny"${m.any?' checked':''}> Мне всё равно по времени</label><label class="field"><span>Удобная дата</span><input class="in" type="date" id="mtDate" value="${esc(m.date||'')}"></label><div class="row" id="mtTimes" style="flex-wrap:nowrap;margin-bottom:12px"${m.any?' hidden':''}><label class="field" style="flex:1;min-width:0"><span>От</span><input class="in" type="time" id="mtFrom" value="${esc(m.from||'')}"></label><label class="field" style="flex:1;min-width:0"><span>До</span><input class="in" type="time" id="mtTo" value="${esc(m.to||'')}"></label></div><label class="field"><span>Пожелание по встрече (необязательно)</span><input class="in" id="mtNote" maxlength="200" value="${esc(m.note||'')}"></label><div class="err" id="mtErr" role="alert"></div>`};
+/* null, если в полях ошибка */
+function readMeet(){
+  const any=$('#mtAny').checked,m={any,date:$('#mtDate').value,from:any?'':$('#mtFrom').value,to:any?'':$('#mtTo').value,note:$('#mtNote').value.trim()};
+  if(m.from&&m.to&&m.from>=m.to){$('#mtErr').textContent='Время «до» должно быть позже времени «от».';return null}
+  return m;
+}
+document.addEventListener('change',e=>{if(e.target.id==='mtAny')$('#mtTimes').hidden=e.target.checked});
+function openMeet(id){
+  const o=orders.find(x=>x.id===id);if(!o)return;
+  $('#coBody').innerHTML=`<h2>Встреча по заказу №${o.id}</h2><div class="note in2" style="margin-bottom:14px">Ближайший привоз: <b>${fmtArr()}</b></div><form id="meetForm" novalidate>${meetFields(o.meet)}<button class="btn block" type="submit">Сохранить</button></form>`;
+  openM('mCo');
+  $('#meetForm').onsubmit=async e=>{e.preventDefault();const meet=readMeet();if(!meet)return;if(await act('meet',{id,meet},'Время встречи сохранено'))closeM('mCo')};
+}
+/* Заработок по заказу: (цена − СС) × количество, только там, где СС указана */
+function earn(o){let sum=0,cost=0,miss=0;o.items.forEach(i=>{if(i.cost==null)miss++;else{sum+=(i.price-i.cost)*i.qty;cost+=i.cost*i.qty}});return{sum,cost,miss}}
+const plus=n=>(n<0?'−':'+')+rub(Math.abs(n));
 
 const SEED=[
 ['Minican Flick','pod',1000,'Компактная под-система с мягкой тягой и чистым вкусом. Помещается в карман и подходит на каждый день.'],
@@ -582,7 +602,8 @@ const me=()=>users.find(u=>u.id===sessionId)||null;
 const isAdminAccount=()=>!!me()&&!!myRole;
 /* Второй шаг входа: секретный код (в файле лежит только его хеш). Подтверждение действует до перезагрузки или выхода */
 /* Код админа проверяет сервер, в файле его нет */
-let adminCode='',pushQ=Promise.resolve();
+let adminCode='',pushQ=Promise.resolve(),costs=null;
+const saveCosts=()=>{if(costs)push({costs})};
 async function storeApi(body){
   const r=await fetch('/api/store',{method:'POST',headers:{'Content-Type':'application/json'},body});
   if(!r.ok){let m='ошибка '+r.status;try{m=(await r.json()).error||m}catch(e){}throw new Error(m)}
@@ -609,20 +630,20 @@ const isAdmin=()=>adminOk&&isAdminAccount();
 let syncQ=Promise.resolve(),lastSnap='';
 function sync(action,data={}){
   /* Личные действия админ выполняет как обычный клиент: по пропуску, без кода */
-  const personal=['order','cancel','profile'].includes(action)||(['msg','seen'].includes(action)&&!data.uid);
+  const personal=['order','cancel','profile','meet'].includes(action)||(['msg','seen'].includes(action)&&!data.uid);
   const run=async()=>{
     const sid=sessionId,asAdmin=isAdmin()&&!personal;if(!sid||!token)return null;
-    let r,d;
+    let r,d;await pushQ;
     try{r=await fetch('/api/sync',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...data,token,...(asAdmin?{code:adminCode}:{})})});d=await r.json()}catch(e){throw new Error('Нет связи с сервером. Попробуйте позже.')}
     if(sid!==sessionId)return null;
     if(r.status===401){logout();throw new Error(d.error)}
     if(r.status===403&&asAdmin&&d.error==='Нет прав администратора'){adminOk=false;myRole=null;renderProfile()}
     if(!r.ok)throw new Error(d.error||'Ошибка сервера');
-    myRole=d.role;adminMap=d.admins||adminMap;
+    myRole=d.role;adminMap=d.admins||adminMap;costs=asAdmin?d.costs||null:costs;
     orders=d.orders;msgs=d.msgs;
     const own=d.users.find(u=>u.id===sid);
     users=asAdmin?d.users:(own?[own]:users);save.users();
-    const snap=JSON.stringify([d.orders,d.msgs,d.users,d.role,d.admins]),changed=snap!==lastSnap;lastSnap=snap;
+    const snap=JSON.stringify([d.orders,d.msgs,d.users,d.role,d.admins,d.costs]),changed=snap!==lastSnap;lastSnap=snap;
     return {...d,changed};
   };
   const p=syncQ.then(run);syncQ=p.catch(()=>{});
@@ -649,7 +670,7 @@ async function refresh(){
   if(before!==JSON.stringify(myRole))return renderProfile();
   const live=ptab==='orders'||ptab==='support'||(ptab==='admin'&&adminOk&&['dash','ord','cli','sup'].includes(atab));
   const f=document.activeElement,inside=f&&h.contains(f);
-  if(!live||(inside&&(f.tagName==='SELECT'||f.matches('[data-onote]'))))return;
+  if(!live||(inside&&(f.tagName==='SELECT'||f.matches('[data-onote],[data-acost]'))))return;
   const keep=inside&&f.id?{id:f.id,v:f.value,a:f.selectionStart,b:f.selectionEnd}:null,draft=['supTxt','repTxt'].map(i=>[i,($('#'+i)||{}).value]),y=scrollY;
   renderProfile();
   draft.forEach(([i,v])=>{const el=$('#'+i);if(el&&v)el.value=v});
@@ -876,12 +897,12 @@ function remember(d){
   const u={created:Date.now(),...d.user};users=[u];token=d.token;store.set('gl_token',token);login(u);save.users();
 }
 function login(u){
-  adminOk=false;myRole=null;adminMap={};orders=[];msgs=[];lastSnap='';sessionId=u.id;store.set(K.sess,u.id);closeM('mAuth');$$('#loginForm input,#regForm input').forEach(i=>i.value='');
+  adminOk=false;myRole=null;adminMap={};costs=null;orders=[];msgs=[];lastSnap='';sessionId=u.id;store.set(K.sess,u.id);closeM('mAuth');$$('#loginForm input,#regForm input').forEach(i=>i.value='');
   toast('Вы вошли в аккаунт');renderAuthUI();
   refresh();
   if(afterAuth){const f=afterAuth;afterAuth=null;setTimeout(f,450)}else if(!$('#viewProfile').hidden)renderProfile();
 }
-function logout(){myRole=null;adminMap={};adminOk=false;adminCode='';token=null;orders=[];msgs=[];users=[];lastSnap='';sessionId=null;store.set(K.sess,null);store.set('gl_token',null);save.users();ptab='info';renderAuthUI();toast('Вы вышли из аккаунта');renderProfile()}
+function logout(){myRole=null;adminMap={};costs=null;adminOk=false;adminCode='';token=null;orders=[];msgs=[];users=[];lastSnap='';sessionId=null;store.set(K.sess,null);store.set('gl_token',null);save.users();ptab='info';renderAuthUI();toast('Вы вышли из аккаунта');renderProfile()}
 const unread=u=>u?msgs.filter(m=>m.uid===u.id&&m.from==='admin'&&!m.seen).length:0;
 const unreadAdmin=()=>!can('sup')?0:msgs.filter(m=>m.from==='user'&&!m.seen).length;
 function renderAuthUI(){
@@ -899,12 +920,13 @@ function startCheckout(){
   if(!cart.every(optOk)){toast('Выберите вариант у товаров заново (удалите их из корзины и добавьте снова).',true);return}
   cartToggle(false);
   const items=cart.map(c=>{const p=prod(c.id);return `<div><span>${esc(p.name)}${optText(c)?` (${esc(optText(c))})`:''} × ${c.q}</span><b>${rub(p.price*c.q)}</b></div>`}).join('');
-  $('#coBody').innerHTML=`<h2>Оформление заказа</h2><div class="sum">${items}<div style="border-top:1px solid var(--bd);padding-top:6px"><span>Итого</span><b>${rub(cartTotal())}</b></div></div><div class="note in2" style="margin-bottom:14px">Ближайшая дата привоза: <b>${fmtD(settings.arrival)}</b></div><form id="coForm"><p class="muted" style="margin-bottom:8px;font-weight:600">Удобное место встречи</p>${settings.places.map((pl,i)=>`<label class="opt"><input type="radio" name="pl" value="${esc(pl)}"${i===0?' checked':''}><span>${esc(pl)}</span></label>`).join('')}<label class="field" style="margin-top:12px"><span>Комментарий (необязательно)</span><textarea class="in" id="coCom" maxlength="400"></textarea></label><button class="btn block" type="submit">Перейти к оплате</button></form>`;
+  $('#coBody').innerHTML=`<h2>Оформление заказа</h2><div class="sum">${items}<div style="border-top:1px solid var(--bd);padding-top:6px"><span>Итого</span><b>${rub(cartTotal())}</b></div></div><div class="note in2" style="margin-bottom:14px">Ближайшая дата привоза: <b>${fmtArr()}</b></div><form id="coForm"><p class="muted" style="margin-bottom:8px;font-weight:600">Удобное место встречи</p>${settings.places.map((pl,i)=>`<label class="opt"><input type="radio" name="pl" value="${esc(pl)}"${i===0?' checked':''}><span>${esc(pl)}</span></label>`).join('')}<label class="field" style="margin-top:12px"><span>Комментарий (необязательно)</span><textarea class="in" id="coCom" maxlength="400"></textarea></label>${meetFields()}<button class="btn block" type="submit">Перейти к оплате</button></form>`;
   openM('mCo');
   $('#coForm').onsubmit=async e=>{
     e.preventDefault();const pl=$('input[name=pl]:checked',$('#coForm')),btn=$('button[type=submit]',$('#coForm'));
+    const meet=readMeet();if(!meet)return;
     btn.disabled=true;
-    const d=await act('order',{items:cart.map(c=>{const p=prod(c.id);return{id:p.id,name:p.name,price:p.price,qty:c.q,opt:c.o||'',watt:c.w||''}}),place:pl?pl.value:'',comment:$('#coCom').value.trim()});
+    const d=await act('order',{meet,items:cart.map(c=>{const p=prod(c.id);return{id:p.id,name:p.name,price:p.price,qty:c.q,opt:c.o||'',watt:c.w||''}}),place:pl?pl.value:'',comment:$('#coCom').value.trim()});
     btn.disabled=false;
     if(!d)return;
     cart=[];save.cart();updBadge();showPay(d.created);
@@ -939,15 +961,15 @@ function renderProfile(){
 function pInfo(u){
   return `<form class="box" id="profForm" novalidate><h3>Ваши данные</h3><div class="cols"><label class="field"><span>Email</span><input class="in" value="${esc(u.email)}" readonly></label><label class="field"><span>Телефон</span><input class="in" value="${esc(u.phone)}" readonly></label><label class="field"><span>Дата рождения</span><input class="in" id="pfBirth" data-mask="date" inputmode="numeric" maxlength="10" value="${esc(u.birth)}"></label><label class="field"><span>Город</span><input class="in" id="pfCity" value="${esc(u.city)}"></label><label class="field"><span>Username Telegram</span><input class="in" id="pfTg" value="${esc(u.tg)}"></label></div><div class="err" id="pfErr" role="alert"></div><div class="row"><button class="btn" type="submit">Сохранить</button><button class="btn ghost" type="button" data-logout>Выйти</button></div></form>`
   +`<form class="box" id="pwForm" novalidate autocomplete="off"><h3>Смена пароля</h3><div class="cols"><label class="field"><span>Текущий пароль</span><div class="pw"><input class="in" id="pwOld" type="password" autocomplete="current-password"><button type="button" class="eye" data-eye aria-label="Показать пароль"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button></div></label><label class="field"><span>Новый пароль (от 8 символов)</span><div class="pw"><input class="in" id="pwNew" type="password" autocomplete="new-password"><button type="button" class="eye" data-eye aria-label="Показать пароль"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button></div></label></div><div class="err" id="pwErr" role="alert"></div><button class="btn ghost" type="submit">Изменить пароль</button></form>`
-  +`<div class="note in2">Ближайшая дата привоза: <b>${fmtD(settings.arrival)}</b></div>`;
+  +`<div class="note in2">Ближайшая дата привоза: <b>${fmtArr()}</b></div>`;
 }
 function ordCard(o){
   const idx=FLOW.indexOf(o.status),act=o.status!=='done'&&o.status!=='cancelled';
-  return `<article class="ord"><div class="ord-h"><b>Заказ №${o.id}</b><span class="st" data-s="${o.status}">${STATUS[o.status]}</span></div>${o.status==='cancelled'?'':`<div class="prog" aria-hidden="true">${FLOW.map((f,i)=>`<i class="${i<=idx?'on':''}" style="--k:${i}"></i>`).join('')}</div>`}<div class="meta"><span>${fmtT(o.created)}</span><span>Место: ${esc(o.place||'не выбрано')}</span>${act?`<span>Примерная дата привоза: <b style="color:var(--tx)">${fmtD(settings.arrival)}</b></span>`:''}</div><ul>${o.items.map(i=>`<li><span>${esc(i.name)} × ${i.qty}</span><span>${rub(i.price*i.qty)}</span></li>`).join('')}</ul>${o.comment?`<p class="muted" style="font-size:14px">Комментарий: ${esc(o.comment)}</p>`:''}<div class="ord-h" style="margin:10px 0 0"><b>${rub(o.total)}</b><span class="row">${o.status==='awaiting'?`<button class="btn sm" data-pay="${o.id}">Оплатить</button><button class="btn danger sm" data-cancel="${o.id}">Отменить</button>`:''}</span></div></article>`;
+  return `<article class="ord"><div class="ord-h"><b>Заказ №${o.id}</b><span class="st" data-s="${o.status}">${STATUS[o.status]}</span></div>${o.status==='cancelled'?'':`<div class="prog" aria-hidden="true">${FLOW.map((f,i)=>`<i class="${i<=idx?'on':''}" style="--k:${i}"></i>`).join('')}</div>`}<div class="meta"><span>${fmtT(o.created)}</span><span>Место: ${esc(o.place||'не выбрано')}</span><span>Удобное время: <b style="color:var(--tx)">${esc(meetText(o.meet))}</b></span>${act?`<span>Примерная дата привоза: <b style="color:var(--tx)">${fmtArr()}</b></span>`:''}</div><ul>${o.items.map(i=>`<li><span>${esc(i.name)} × ${i.qty}</span><span>${rub(i.price*i.qty)}</span></li>`).join('')}</ul>${o.comment?`<p class="muted" style="font-size:14px">Комментарий: ${esc(o.comment)}</p>`:''}<div class="ord-h" style="margin:10px 0 0"><b>${rub(o.total)}</b><span class="row">${act?`<button class="btn ghost sm" data-meet="${o.id}">Изменить время встречи</button>`:''}${o.status==='awaiting'?`<button class="btn sm" data-pay="${o.id}">Оплатить</button><button class="btn danger sm" data-cancel="${o.id}">Отменить</button>`:''}</span></div></article>`;
 }
 function pOrders(u){
   const mine=orders.filter(o=>o.uid===u.id),a=mine.filter(o=>o.status!=='done'&&o.status!=='cancelled'),r=mine.filter(o=>o.status==='done'||o.status==='cancelled'),l=otab==='active'?a:r;
-  return `<div class="note in2" style="margin-bottom:14px">Ближайшая дата привоза: <b>${fmtD(settings.arrival)}</b></div><div class="ptabs" style="margin-top:0"><button class="tab${otab==='active'?' active':''}" data-otab="active">Активные (${a.length})</button><button class="tab${otab==='arch'?' active':''}" data-otab="arch">Архив (${r.length})</button></div>${l.length?l.map(ordCard).join(''):`<div class="box empty">${otab==='active'?'Активных заказов нет.':'В архиве пока пусто.'}</div>`}`;
+  return `<div class="note in2" style="margin-bottom:14px">Ближайшая дата привоза: <b>${fmtArr()}</b></div><div class="ptabs" style="margin-top:0"><button class="tab${otab==='active'?' active':''}" data-otab="active">Активные (${a.length})</button><button class="tab${otab==='arch'?' active':''}" data-otab="arch">Архив (${r.length})</button></div>${l.length?l.map(ordCard).join(''):`<div class="box empty">${otab==='active'?'Активных заказов нет.':'В архиве пока пусто.'}</div>`}`;
 }
 function chatHTML(uid,who){
   const l=msgs.filter(m=>m.uid===uid);
@@ -994,11 +1016,12 @@ function aAdm(){
 }
 function aDash(){
   const live=orders.filter(o=>o.status!=='cancelled'),rev=orders.filter(o=>PAID.includes(o.status)).reduce((a,o)=>a+o.total,0);
-  const tiles=[['Заказов всего',orders.length,''],['Ожидают оплаты',orders.filter(o=>o.status==='awaiting').length,''],['В работе',orders.filter(o=>['paid','assembling','ready'].includes(o.status)).length,''],['Выручка (оплачено)',rev,'rub'],['Клиентов',users.length,''],['Нет в наличии',products.filter(p=>!p.inStock).length,'']];
+  const paid=orders.filter(o=>PAID.includes(o.status)).map(earn),profit=paid.reduce((a,e)=>a+e.sum,0),paidCost=paid.reduce((a,e)=>a+e.cost,0),noCost=paid.reduce((a,e)=>a+e.miss,0);
+  const tiles=[['Заказов всего',orders.length,''],['Ожидают оплаты',orders.filter(o=>o.status==='awaiting').length,''],['В работе',orders.filter(o=>['paid','assembling','ready'].includes(o.status)).length,''],['Оборот (оплачено)',rev,'rub'],['Выручка (цена − СС)',profit,'rub'],['Себестоимость проданного',paidCost,'rub'],['Клиентов',users.length,''],['Нет в наличии',products.filter(p=>!p.inStock).length,'']];
   const days=[];for(let i=6;i>=0;i--){const d=new Date();d.setDate(d.getDate()-i);const k=iso(d);days.push({l:`${pad(d.getDate())}.${pad(d.getMonth()+1)}`,v:live.filter(o=>iso(new Date(o.created))===k).reduce((a,o)=>a+o.total,0)})}
   const mx=Math.max(1,...days.map(x=>x.v));
   const top={};live.forEach(o=>o.items.forEach(i=>top[i.name]=(top[i.name]||0)+i.qty));const tl=Object.entries(top).sort((a,b)=>b[1]-a[1]).slice(0,5);
-  return `<div class="stats">${tiles.map((t,i)=>`<div class="tile" style="--k:${i}"><small>${t[0]}</small><b data-count="${t[1]}" data-fmt="${t[2]}">0</b></div>`).join('')}</div>
+  return `${noCost?`<div class="note in2" style="margin-bottom:14px">В оплаченных заказах есть позиции без СС (${noCost}), в выручку они не входят.</div>`:''}<div class="stats">${tiles.map((t,i)=>`<div class="tile" style="--k:${i}"><small>${t[0]}</small><b data-count="${t[1]}" data-fmt="${t[2]}">0</b></div>`).join('')}</div>
   <div class="box"><h3>Оформлено за 7 дней</h3><div class="bars">${days.map((d,i)=>`<div class="bar" title="${rub(d.v)}"><i style="--h:${Math.round(d.v/mx*100)}%;--k:${i}"></i><span>${d.l}</span></div>`).join('')}</div></div>
   <div class="cols"><div class="box"><h3>Топ товаров</h3>${tl.length?tl.map(t=>`<div class="lrow"><span>${esc(t[0])}</span><b>${t[1]} шт.</b></div>`).join(''):'<p class="muted">Данных пока нет.</p>'}</div>
   <div class="box"><h3>Последние заказы</h3>${orders.slice(0,5).map(o=>{const u=userById(o.uid);return `<div class="lrow"><span>№${o.id} · ${esc(u?u.email:'—')}</span><span class="st" data-s="${o.status}">${STATUS[o.status]}</span></div>`}).join('')||'<p class="muted">Заказов пока нет.</p>'}</div></div>`;
@@ -1007,7 +1030,7 @@ function aList(){
   const q=asearch.toLowerCase(),l=(acat==='top'?topList():products.filter(p=>acat==='all'||p.cat===acat)).filter(p=>(!q||p.name.toLowerCase().includes(q)));
   if(acat==='all'){const rank=p=>CATS.findIndex(c=>c.id===p.cat);l.sort((x,y)=>rank(x)-rank(y))} /* порядок как в каталоге */
   const add=acat==='top'?`<select class="in" id="aTopAdd" style="margin-bottom:12px" aria-label="Добавить товар в топ продаж"><option value="">+ Добавить в топ существующий товар</option>${products.filter(p=>!p.top).map(p=>`<option value="${p.id}">${esc(p.name)} · ${catName(p.cat)}</option>`).join('')}</select>`:'';
-  return add+(l.map(p=>`<div class="arow" data-pid="${p.id}"><div><b>${esc(p.name)}</b>${p.badge?` <span class="st">${esc(p.badge)}</span>`:''}<small>${catName(p.cat)}</small></div><label><input class="in" type="number" min="0" step="10" value="${p.price}" data-aprice aria-label="Цена"> ₽</label><label><input type="checkbox" data-astock ${p.inStock?'checked':''}> В наличии</label><label><input type="checkbox" data-atop ${p.top?'checked':''}> Топ продаж</label><span class="row">${q?'':'<button class="btn ghost sm" data-amove="-1" aria-label="Выше">↑</button><button class="btn ghost sm" data-amove="1" aria-label="Ниже">↓</button>'}<button class="btn ghost sm" data-aedit>Изменить</button><button class="btn ghost sm" data-adup>Копия</button><button class="btn danger sm" data-adel>Удалить</button></span></div>`).join('')||'<p class="muted">Ничего не найдено.</p>');
+  return add+(l.map(p=>`<div class="arow" data-pid="${p.id}"><div><b>${esc(p.name)}</b>${p.badge?` <span class="st">${esc(p.badge)}</span>`:''}<small>${catName(p.cat)}</small></div><label><input class="in" type="number" min="0" step="10" value="${p.price}" data-aprice aria-label="Цена"> ₽</label>${costs?`<label>СС <input class="in" type="number" min="0" step="10" value="${costs[p.id]??''}" data-acost aria-label="Себестоимость"> ₽</label>`:''}<label><input type="checkbox" data-astock ${p.inStock?'checked':''}> В наличии</label><label><input type="checkbox" data-atop ${p.top?'checked':''}> Топ продаж</label><span class="row">${q?'':'<button class="btn ghost sm" data-amove="-1" aria-label="Выше">↑</button><button class="btn ghost sm" data-amove="1" aria-label="Ниже">↓</button>'}<button class="btn ghost sm" data-aedit>Изменить</button><button class="btn ghost sm" data-adup>Копия</button><button class="btn danger sm" data-adel>Удалить</button></span></div>`).join('')||'<p class="muted">Ничего не найдено.</p>');
 }
 function aProd(){
   return `<div class="box"><h3>Массовое изменение цен</h3><form id="bulkForm" class="row" novalidate><select class="in" id="bDir" style="width:auto" aria-label="Действие"><option value="1"${bdir===1?' selected':''}>Повысить</option><option value="-1"${bdir===-1?' selected':''}>Понизить</option></select><select class="in" id="bCat" style="width:auto" aria-label="Какие товары"><option value="all">Все товары</option>${CATS.map(c=>`<option value="${c.id}"${bcat===c.id?' selected':''}>${c.name}</option>`).join('')}<option value="pick"${bcat==='pick'?' selected':''}>Выбранные вручную</option></select><label class="row"><input class="in" id="bPct" type="number" step="any" min="0" placeholder="%" style="width:100px" aria-label="Процент"><span class="muted">%</span></label><button class="btn ghost" type="submit">Применить</button></form><div id="bPick"${bcat==='pick'?'':' hidden'} style="margin-top:14px"><div class="row" style="margin-bottom:10px"><button class="btn ghost sm" type="button" data-pickall>Отметить все</button><button class="btn ghost sm" type="button" data-picknone>Снять все</button></div><div style="max-height:320px;overflow:auto;padding-right:6px">${products.map(p=>`<label class="opt"><input type="checkbox" data-pick="${p.id}"${picked.has(p.id)?' checked':''}><span>${esc(p.name)} · ${rub(p.price)}</span></label>`).join('')}</div></div></div>
@@ -1019,7 +1042,7 @@ function aOrd(){
   return `<div class="chips">${['all',...Object.keys(STATUS)].map(s=>`<button class="chip${ofilter===s?' on':''}" data-ofil="${s}">${s==='all'?'Все':STATUS[s]} · ${cnt(s)}</button>`).join('')}</div><input class="in" id="oSearch" placeholder="Поиск: номер, email, телефон, Telegram" style="margin-bottom:14px" value="${esc(osearch)}" aria-label="Поиск по заказам"><div id="oList">${oListHTML(l)}</div>`;
 }
 function oListHTML(l){
-  return l.map(o=>{const u=userById(o.uid);return `<article class="ord" data-oid="${o.id}"><div class="ord-h"><b>Заказ №${o.id}</b><select class="in" style="width:auto;min-height:38px" data-ost aria-label="Статус заказа ${o.id}">${Object.keys(STATUS).map(s=>`<option value="${s}"${s===o.status?' selected':''}>${STATUS[s]}</option>`).join('')}</select></div><div class="meta"><span>Клиент: ${u?`${esc(u.email)} · ${esc(u.phone)} · ${esc(u.tg)} · ${esc(u.city)}`:'удалён'}</span><span>${fmtT(o.created)}</span><span>Место: ${esc(o.place)}</span></div><ul>${o.items.map(i=>`<li><span>${esc(i.name)} × ${i.qty}</span><span>${rub(i.price*i.qty)}</span></li>`).join('')}</ul>${o.comment?`<p class="muted" style="font-size:14px">Комментарий клиента: ${esc(o.comment)}</p>`:''}<label class="field" style="margin:10px 0"><span>Заметка администратора</span><input class="in" data-onote value="${esc(o.note||'')}" placeholder="Видна только вам"></label><div class="ord-h" style="margin:0"><b>${rub(o.total)}</b><span class="row">${can('sup')?`<button class="btn ghost sm" data-owrite="${o.uid}">Написать клиенту</button>`:''}<button class="btn danger sm" data-odel>Удалить</button></span></div></article>`}).join('')||'<div class="box empty">Заказов не найдено.</div>';
+  return l.map(o=>{const u=userById(o.uid);return `<article class="ord" data-oid="${o.id}"><div class="ord-h"><b>Заказ №${o.id}</b><select class="in" style="width:auto;min-height:38px" data-ost aria-label="Статус заказа ${o.id}">${Object.keys(STATUS).map(s=>`<option value="${s}"${s===o.status?' selected':''}>${STATUS[s]}</option>`).join('')}</select></div><div class="meta"><span>Клиент: ${u?`${esc(u.email)} · ${esc(u.phone)} · ${esc(u.tg)} · ${esc(u.city)}`:'удалён'}</span><span>${fmtT(o.created)}</span><span>Место: ${esc(o.place)}</span><span>Удобное время: <b style="color:var(--tx)">${esc(meetText(o.meet))}</b></span></div><ul>${o.items.map(i=>`<li><span>${esc(i.name)} × ${i.qty}</span><span>${rub(i.price*i.qty)}</span></li>`).join('')}</ul>${o.comment?`<p class="muted" style="font-size:14px">Комментарий клиента: ${esc(o.comment)}</p>`:''}<label class="field" style="margin:10px 0"><span>Заметка администратора</span><input class="in" data-onote value="${esc(o.note||'')}" placeholder="Видна только вам"></label><p style="font-size:14px;margin:0 0 8px">${(e=>`Заработок: <b>${plus(e.sum)}</b> · СС: ${rub(e.cost)}${e.miss?` · <span class="stock-no">без СС позиций: ${e.miss}</span>`:''}`)(earn(o))}</p><div class="ord-h" style="margin:0"><b>${rub(o.total)}</b><span class="row">${can('sup')?`<button class="btn ghost sm" data-owrite="${o.uid}">Написать клиенту</button>`:''}<button class="btn danger sm" data-odel>Удалить</button></span></div></article>`}).join('')||'<div class="box empty">Заказов не найдено.</div>';
 }
 function aCli(){
   const q=csearch.toLowerCase(),l=users.filter(u=>!q||[u.email,u.phone,u.tg,u.city].join(' ').toLowerCase().includes(q));
@@ -1032,7 +1055,7 @@ function cListHTML(l){
   return [...l].sort(byRole).map(u=>{const n=orders.filter(o=>o.uid===u.id).length;return `<div class="arow" data-uid="${u.id}" style="grid-template-columns:minmax(0,1fr) auto"><div><b>${esc(u.email)}</b>${u.admin?` <span class="st">${u.admin==='owner'?'главный админ':'админ'}</span>`:''}<small>${esc(u.phone)} · ${esc(u.tg)} · ${esc(u.city)} · ${esc(u.birth)}</small><small>Регистрация: ${fmtT(u.created)} · Заказов: ${n} · Сумма: ${rub(spent(u.id))}</small></div><span class="row">${can('sup')?`<button class="btn ghost sm" data-owrite="${u.id}">Написать</button>`:''}${u.admin==='owner'||(u.admin&&!myRole.owner)?'':`<button class="btn ghost sm" data-ureset>Сбросить пароль</button>${u.id!==sessionId?'<button class="btn danger sm" data-udel>Удалить</button>':''}`}</span></div>`}).join('')||'<div class="box empty">Клиентов не найдено.</div>';
 }
 function aSet(){
-  return `<form class="box" id="setForm" novalidate><h3>Глобальные настройки</h3><label class="field"><span>Ближайшая дата привоза (ДД.ММ.ГГГГ)</span><input class="in" id="sArr" data-mask="date" inputmode="numeric" maxlength="10" value="${isoToDMY(settings.arrival)}"></label><label class="field"><span>Реквизиты для оплаты</span><textarea class="in" id="sReq">${esc(settings.requisites)}</textarea></label><label class="field"><span>Места встречи (по одному в строке)</span><textarea class="in" id="sPl">${esc(settings.places.join('\n'))}</textarea></label><label class="field"><span>Объявление на главной странице</span><input class="in" id="sAnn" maxlength="200" value="${esc(settings.ann)}" placeholder="Например: привоз в среду, заказы принимаем до вторника"></label><label class="opt"><input type="checkbox" id="sAnnOn" ${settings.annOn?'checked':''}> Показывать объявление</label><label class="opt"><input type="checkbox" id="sOpen" ${settings.open?'checked':''}> Принимать новые заказы</label><div class="err" id="sErr" role="alert"></div><button class="btn" type="submit">Сохранить</button></form>`;
+  return `<form class="box" id="setForm" novalidate><h3>Глобальные настройки</h3><label class="field"><span>Ближайшая дата привоза (ДД.ММ.ГГГГ)</span><input class="in" id="sArr" data-mask="date" inputmode="numeric" maxlength="10" value="${isoToDMY(settings.arrival)}"></label><label class="field"><span>Приедем не раньше (можно оставить пустым)</span><input class="in" id="sArrT" type="time" value="${esc(settings.arrivalTime||'')}"></label><label class="field"><span>Реквизиты для оплаты</span><textarea class="in" id="sReq">${esc(settings.requisites)}</textarea></label><label class="field"><span>Места встречи (по одному в строке)</span><textarea class="in" id="sPl">${esc(settings.places.join('\n'))}</textarea></label><label class="field"><span>Объявление на главной странице</span><input class="in" id="sAnn" maxlength="200" value="${esc(settings.ann)}" placeholder="Например: привоз в среду, заказы принимаем до вторника"></label><label class="opt"><input type="checkbox" id="sAnnOn" ${settings.annOn?'checked':''}> Показывать объявление</label><label class="opt"><input type="checkbox" id="sOpen" ${settings.open?'checked':''}> Принимать новые заказы</label><div class="err" id="sErr" role="alert"></div><button class="btn" type="submit">Сохранить</button></form>`;
 }
 function aSup(){
   const ids=[...new Set(msgs.map(m=>m.uid))];const last=id=>{const l=msgs.filter(m=>m.uid===id);return l[l.length-1]};
@@ -1073,7 +1096,7 @@ $('#ePics').addEventListener('click',e=>{const b=e.target.closest('[data-pdel]')
 function openEdit(id){
   const p=id?prod(id):null;editId=id||0;$('#eT').textContent=p?'Изменить товар':'Новый товар';
   $('#eCat').innerHTML=CATS.map(c=>`<option value="${c.id}">${c.name}</option>`).join('');
-  $('#eName').value=p?p.name:'';$('#eCat').value=p?p.cat:'pod';$('#ePrice').value=p?p.price:1000;$('#eBadge').value=p?p.badge||'':'';$('#eDesc').value=p?p.desc:'';$('#ePhoto').value=p&&p.photo&&!p.photo.startsWith('data:')?p.photo:'';$('#eFile').value='';$('#eStock').checked=p?p.inStock:true;$('#eErr').textContent='';newPhoto=p?p.photo:'';$('#eOpts').value=p&&p.opts?p.opts.join('\n'):'';$('#eWatts').value=p&&p.watts?p.watts.join('\n'):'';editPics={...(p&&p.pics)};optField();openM('mEdit');
+  $('#eName').value=p?p.name:'';$('#eCat').value=p?p.cat:'pod';$('#ePrice').value=p?p.price:1000;$('#eBadge').value=p?p.badge||'':'';$('#eDesc').value=p?p.desc:'';$('#ePhoto').value=p&&p.photo&&!p.photo.startsWith('data:')?p.photo:'';$('#eFile').value='';$('#eStock').checked=p?p.inStock:true;$('#eErr').textContent='';newPhoto=p?p.photo:'';$('#eOpts').value=p&&p.opts?p.opts.join('\n'):'';$('#eWatts').value=p&&p.watts?p.watts.join('\n'):'';editPics={...(p&&p.pics)};$('#eCostBox').hidden=!costs;$('#eCost').value=p&&costs?costs[p.id]??'':'';optField();openM('mEdit');
 }
 const lines=id=>[...new Set($(id).value.split('\n').map(v=>v.trim().slice(0,60)).filter(Boolean))];
 function optField(){const o=OPT[$('#eCat').value];$('#eWattBox').hidden=$('#eCat').value!=='coil';$('#eOptBox').hidden=!o;if(o)$('#eOptLbl').textContent=o[1]+' (по одному в строке)';renderPics()}
@@ -1094,7 +1117,9 @@ $('#editForm').onsubmit=async e=>{
     for(const[k]of picKeys())if(editPics[k])data.pics[k]=await uploadPhoto(editPics[k]);
   }catch(x){return $('#eErr').textContent='Фото не загрузилось: '+x.message}
   finally{btn.disabled=false}
-  if(id)Object.assign(prod(id),data);else products.push({id:products.reduce((m,p)=>Math.max(m,p.id),0)+1,...data});
+  const pid=id||products.reduce((m,p)=>Math.max(m,p.id),0)+1;
+  if(id)Object.assign(prod(id),data);else products.push({id:pid,...data});
+  if(costs){const c=$('#eCost').value;if(c==='')delete costs[pid];else costs[pid]=Math.max(0,Math.round(+c||0));saveCosts()}
   if(!save.prod())toast('Не хватило места в хранилище. Используйте ссылку на фото вместо файла.',true);
   closeM('mEdit');renderCatalog();updBadge();renderProfile();toast('Товар сохранён');
 };
@@ -1109,6 +1134,7 @@ PV.addEventListener('click',async e=>{
   if(x=t.closest('[data-thr]')){supUid=x.dataset.thr;return renderProfile()}
   if(x=t.closest('[data-ofil]')){ofilter=x.dataset.ofil;return renderProfile()}
   if(t.closest('[data-logout]'))return logout();
+  if(x=t.closest('[data-meet]'))return openMeet(+x.dataset.meet);
   if(x=t.closest('[data-pay]'))return showPay(+x.dataset.pay);
   if(x=t.closest('[data-cancel]')){const id=+x.dataset.cancel;if(await ask(`Отменить заказ №${id}?`))await act('cancel',{id},'Заказ отменён');return}
   if(!isAdmin())return;
@@ -1124,8 +1150,8 @@ PV.addEventListener('click',async e=>{
   }
   if(t.closest('[data-anew]'))return openEdit(0);
   if(x=t.closest('[data-aedit]'))return openEdit(+x.closest('[data-pid]').dataset.pid);
-  if(x=t.closest('[data-adup]')){const p=prod(+x.closest('[data-pid]').dataset.pid);products.push({...p,id:products.reduce((m,q)=>Math.max(m,q.id),0)+1,name:p.name+' (копия)',top:0});save.prod();renderCatalog();renderProfile();return toast('Копия создана')}
-  if(x=t.closest('[data-adel]')){const pid=+x.closest('[data-pid]').dataset.pid,p=prod(pid);if(await ask(`Удалить товар «${p.name}»?`)){products=products.filter(q=>q.id!==pid);cart=cart.filter(c=>c.id!==pid);save.prod();save.cart();renderCatalog();updBadge();renderProfile();toast('Товар удалён')}return}
+  if(x=t.closest('[data-adup]')){const p=prod(+x.closest('[data-pid]').dataset.pid);const nid=products.reduce((m,q)=>Math.max(m,q.id),0)+1;products.push({...p,id:nid,name:p.name+' (копия)',top:0});if(costs&&costs[p.id]!==undefined){costs[nid]=costs[p.id];saveCosts()}save.prod();renderCatalog();renderProfile();return toast('Копия создана')}
+  if(x=t.closest('[data-adel]')){const pid=+x.closest('[data-pid]').dataset.pid,p=prod(pid);if(await ask(`Удалить товар «${p.name}»?`)){products=products.filter(q=>q.id!==pid);if(costs){delete costs[pid];saveCosts()}cart=cart.filter(c=>c.id!==pid);save.prod();save.cart();renderCatalog();updBadge();renderProfile();toast('Товар удалён')}return}
   if(t.closest('[data-odel]')){const id=+t.closest('[data-oid]').dataset.oid;if(await ask(`Удалить заказ №${id} без возможности восстановления?`))await act('delOrder',{id},'Заказ удалён');return}
   if(x=t.closest('[data-owrite]')){supUid=x.dataset.owrite;atab='sup';return renderProfile()}
   if(t.closest('[data-ureset]')){const uid=t.closest('[data-uid]').dataset.uid,u=userById(uid);if(await ask(`Сбросить пароль для ${u.email}? Будет создан временный пароль.`)){const pw=salt().slice(0,12);if(await act('resetPw',{uid,password:pw})){$('#qTxt').textContent='';await ask(`Временный пароль для ${u.email}: ${pw}. Передайте его клиенту. Он сможет сменить пароль в профиле.`)}}return}
@@ -1142,7 +1168,8 @@ PV.addEventListener('click',async e=>{
 });
 PV.addEventListener('change',e=>{
   if(!isAdmin())return;const t=e.target,row=t.closest('[data-pid]');
-  if(row&&t.matches('[data-aprice]')){const p=prod(+row.dataset.pid),v=Math.max(0,Math.round(+t.value||0));p.price=v;t.value=v;save.prod();renderCatalog();toast('Цена обновлена')}
+  if(row&&t.matches('[data-acost]')){if(t.value==='')delete costs[row.dataset.pid];else costs[row.dataset.pid]=Math.max(0,Math.round(+t.value||0));saveCosts();toast('Себестоимость сохранена');sync('get').then(()=>{}).catch(()=>{})}
+  else if(row&&t.matches('[data-aprice]')){const p=prod(+row.dataset.pid),v=Math.max(0,Math.round(+t.value||0));p.price=v;t.value=v;save.prod();renderCatalog();toast('Цена обновлена')}
   else if(row&&t.matches('[data-atop]')){const p=prod(+row.dataset.pid);p.top=t.checked?products.reduce((m,q)=>Math.max(m,q.top||0),0)+1:0;save.prod();renderCatalog();$('#aList').innerHTML=aList();toast(t.checked?'Добавлено в топ продаж':'Убрано из топа продаж')}
   else if(row&&t.matches('[data-astock]')){prod(+row.dataset.pid).inStock=t.checked;save.prod();renderCatalog();toast(t.checked?'Товар в наличии':'Товар отмечен как отсутствующий')}
   else if(t.matches('[data-ost]')){act('status',{id:+t.closest('[data-oid]').dataset.oid,status:t.value},'Статус изменён: '+STATUS[t.value])}
@@ -1181,7 +1208,7 @@ PV.addEventListener('submit',async e=>{
     if(await ask(`${dir>0?'Повысить':'Понизить'} цены на ${pct}% (${what})?`)){list.forEach(p=>p.price=Math.max(0,Math.round(p.price*(1+dir*pct/100))));save.prod();renderCatalog();updBadge();renderProfile();toast('Цены обновлены')}}
   else if(f==='setForm'){const dt=parseDMY($('#sArr').value);if(!dt)return $('#sErr').textContent='Введите дату в формате ДД.ММ.ГГГГ.';
     const pl=$('#sPl').value.split('\n').map(s=>s.trim()).filter(Boolean);if(!pl.length)return $('#sErr').textContent='Добавьте хотя бы одно место встречи.';
-    settings.arrival=iso(dt);settings.requisites=$('#sReq').value.trim()||defSettings().requisites;settings.places=pl;settings.ann=$('#sAnn').value.trim();settings.annOn=$('#sAnnOn').checked&&!!settings.ann;settings.open=$('#sOpen').checked;save.set();renderHero();toast('Настройки сохранены. Новая дата привоза видна всем.');renderProfile()}
+    settings.arrival=iso(dt);settings.arrivalTime=$('#sArrT').value;settings.requisites=$('#sReq').value.trim()||defSettings().requisites;settings.places=pl;settings.ann=$('#sAnn').value.trim();settings.annOn=$('#sAnnOn').checked&&!!settings.ann;settings.open=$('#sOpen').checked;save.set();renderHero();toast('Настройки сохранены. Новая дата привоза видна всем.');renderProfile()}
 });
 
 /* Навигация */
@@ -1196,7 +1223,7 @@ function nav(v){
 }
 document.addEventListener('click',e=>{const n=e.target.closest('[data-nav]');if(n){e.preventDefault();nav(n.dataset.nav)}});
 $('#howBtn').onclick=()=>openM('mHow');
-function renderHero(){$('#heroArr').textContent='Ближайший привоз: '+fmtD(settings.arrival);const a=$('#ann');a.hidden=!(settings.annOn&&settings.ann);$('#annTxt').textContent=settings.ann}
+function renderHero(){$('#heroArr').textContent='Ближайший привоз: '+fmtArr();const a=$('#ann');a.hidden=!(settings.annOn&&settings.ann);$('#annTxt').textContent=settings.ann}
 
 /* Старт */
 setTheme(store.get(K.theme,'dark'));
