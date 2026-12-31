@@ -509,7 +509,8 @@ const store={
 const K={prod:'gl_products',users:'gl_users2',orders:'gl_orders',set:'gl_settings',cart:'gl_cart',sess:'gl_session2',msgs:'gl_msgs',theme:'gl_theme',snow:'gl_snow',age:'gl_age'};
 
 /* Администратор: доступ только при совпадении обеих контактных данных */
-const ADMIN_EMAIL='danisimov1205@mail.ru', ADMIN_PHONE='+79160111205';
+const ADMINS=[['danisimov1205@mail.ru','+79160111205'],['a82639553@gmail.com','+79265536400']];
+const isAdminUser=u=>!!u&&ADMINS.some(([mail,tel])=>u.email===mail&&u.phone===tel);
 
 const CATS=[{id:'disp',name:'Одноразки'},{id:'pod',name:'Под-системы'},{id:'liq',name:'Жидкости'},{id:'tank',name:'Баки'},{id:'coil',name:'Испарители'}];
 const catName=id=>(CATS.find(c=>c.id===id)||{}).name||'';
@@ -564,7 +565,7 @@ let users=store.get(K.users,[]), orders=[], settings=Object.assign(defSettings()
 const save={prod:()=>{push({products});return store.set(K.prod,products)},users:()=>store.set(K.users,users.filter(u=>u.id===sessionId)),set:()=>{push({settings});return store.set(K.set,settings)},cart:()=>store.set(K.cart,cart)};
 const prod=id=>products.find(p=>p.id===id);
 const me=()=>users.find(u=>u.id===sessionId)||null;
-const isAdminAccount=()=>{const u=me();return !!(u&&u.email===ADMIN_EMAIL&&u.phone===ADMIN_PHONE)};
+const isAdminAccount=()=>isAdminUser(me());
 /* Второй шаг входа: секретный код (в файле лежит только его хеш). Подтверждение действует до перезагрузки или выхода */
 /* Код админа проверяет сервер, в файле его нет */
 let adminCode='',pushQ=Promise.resolve();
@@ -979,7 +980,7 @@ function aCli(){
   return `<input class="in" id="cSearch" placeholder="Поиск: email, телефон, Telegram, город" style="margin-bottom:14px" value="${esc(csearch)}" aria-label="Поиск по клиентам"><div id="cList">${cListHTML(l)}</div>`;
 }
 function cListHTML(l){
-  return l.map(u=>{const n=orders.filter(o=>o.uid===u.id).length;return `<div class="arow" data-uid="${u.id}" style="grid-template-columns:minmax(0,1fr) auto"><div><b>${esc(u.email)}</b>${u.email===ADMIN_EMAIL&&u.phone===ADMIN_PHONE?' <span class="st">админ</span>':''}<small>${esc(u.phone)} · ${esc(u.tg)} · ${esc(u.city)} · ${esc(u.birth)}</small><small>Регистрация: ${fmtT(u.created)} · Заказов: ${n} · Сумма: ${rub(spent(u.id))}</small></div><span class="row"><button class="btn ghost sm" data-owrite="${u.id}">Написать</button><button class="btn ghost sm" data-ureset>Сбросить пароль</button>${u.id!==sessionId?'<button class="btn danger sm" data-udel>Удалить</button>':''}</span></div>`}).join('')||'<div class="box empty">Клиентов не найдено.</div>';
+  return l.map(u=>{const n=orders.filter(o=>o.uid===u.id).length;return `<div class="arow" data-uid="${u.id}" style="grid-template-columns:minmax(0,1fr) auto"><div><b>${esc(u.email)}</b>${isAdminUser(u)?' <span class="st">админ</span>':''}<small>${esc(u.phone)} · ${esc(u.tg)} · ${esc(u.city)} · ${esc(u.birth)}</small><small>Регистрация: ${fmtT(u.created)} · Заказов: ${n} · Сумма: ${rub(spent(u.id))}</small></div><span class="row"><button class="btn ghost sm" data-owrite="${u.id}">Написать</button><button class="btn ghost sm" data-ureset>Сбросить пароль</button>${u.id!==sessionId?'<button class="btn danger sm" data-udel>Удалить</button>':''}</span></div>`}).join('')||'<div class="box empty">Клиентов не найдено.</div>';
 }
 function aSet(){
   return `<form class="box" id="setForm" novalidate><h3>Глобальные настройки</h3><label class="field"><span>Ближайшая дата привоза (ДД.ММ.ГГГГ)</span><input class="in" id="sArr" data-mask="date" inputmode="numeric" maxlength="10" value="${isoToDMY(settings.arrival)}"></label><label class="field"><span>Реквизиты для оплаты</span><textarea class="in" id="sReq">${esc(settings.requisites)}</textarea></label><label class="field"><span>Места встречи (по одному в строке)</span><textarea class="in" id="sPl">${esc(settings.places.join('\n'))}</textarea></label><label class="field"><span>Объявление на главной странице</span><input class="in" id="sAnn" maxlength="200" value="${esc(settings.ann)}" placeholder="Например: привоз в среду, заказы принимаем до вторника"></label><label class="opt"><input type="checkbox" id="sAnnOn" ${settings.annOn?'checked':''}> Показывать объявление</label><label class="opt"><input type="checkbox" id="sOpen" ${settings.open?'checked':''}> Принимать новые заказы</label><div class="err" id="sErr" role="alert"></div><button class="btn" type="submit">Сохранить</button></form>`;
