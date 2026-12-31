@@ -101,6 +101,9 @@ module.exports = async (req, res) => {
       await db(`orders?id=${eq(+b.id)}`, 'PATCH', { note: s(b.note, 500) });
     } else if (admin && b.action === 'delOrder') {
       await db(`orders?id=${eq(+b.id)}`, 'DELETE');
+    } else if (admin && b.action === 'delChat') {
+      const owner = s(b.uid, 80);
+      if (owner) await db(`messages?user_id=${eq(owner)}`, 'DELETE');
     } else if (admin && b.action === 'delUser') {
       await db(`messages?user_id=${eq(s(b.uid, 80))}`, 'DELETE');
       await db(`users?id=${eq(s(b.uid, 80))}`, 'DELETE');
