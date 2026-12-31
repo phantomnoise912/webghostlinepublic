@@ -106,7 +106,11 @@ module.exports = async (req, res) => {
         const list = label && Array.isArray(p.opts) ? p.opts : [];
         const opt = list.length ? String(i.opt || '') : '';
         if (list.length && !list.includes(opt)) throw fail(400, `Выберите ${label}: ${p.name}`);
-        const name = s(p.name, 200) + (opt ? ` (${label}: ${s(opt, 60)})` : '');
+        const watts = p.cat === 'coil' && Array.isArray(p.watts) ? p.watts : [];
+        const watt = watts.length ? String(i.watt || '') : '';
+        if (watts.length && !watts.includes(watt)) throw fail(400, `Выберите мощность: ${p.name}`);
+        const chosen = [opt && `${label}: ${s(opt, 60)}`, watt && `мощность: ${s(watt, 60)}`].filter(Boolean).join(', ');
+        const name = s(p.name, 200) + (chosen ? ` (${chosen})` : '');
         return { id: +i.id, name, price: Math.max(0, +p.price || 0), qty };
       });
       const total = items.reduce((a, i) => a + i.price * i.qty, 0);
