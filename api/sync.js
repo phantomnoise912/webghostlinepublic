@@ -39,6 +39,8 @@ module.exports = async (req, res) => {
     if (!r.ok) throw new Error(text);
     return text ? JSON.parse(text) : null;
   };
+  // Следующий номер заказа = последний существующий + 1 (без заказов: 1001)
+  const renumber = () => db('rpc/reset_order_seq', 'POST', {}).catch(e => console.error(e.message));
   const eq = v => 'eq.' + encodeURIComponent(String(v));
 
   try {
@@ -101,6 +103,7 @@ module.exports = async (req, res) => {
       await db(`orders?id=${eq(+b.id)}`, 'PATCH', { note: s(b.note, 500) });
     } else if (admin && b.action === 'delOrder') {
       await db(`orders?id=${eq(+b.id)}`, 'DELETE');
+      await renumber();
     } else if (admin && b.action === 'delChat') {
       const owner = s(b.uid, 80);
       if (owner) await db(`messages?user_id=${eq(owner)}`, 'DELETE');
@@ -114,6 +117,7 @@ module.exports = async (req, res) => {
       if (!ok) throw fail(404, 'Клиент не найден');
     } else if (admin && b.action === 'clear') {
       await db('orders?id=gt.0', 'DELETE');
+      await renumber();
       await db('messages?id=gt.0', 'DELETE');
     } else if (b.action !== 'get') throw fail(400, 'Неизвестное действие');
 
